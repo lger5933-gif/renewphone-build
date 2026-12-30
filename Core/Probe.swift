@@ -35,6 +35,15 @@ private final class Link {
         handle, p.deviceCert, p.deviceCert.count, p.hostCert, p.hostCert.count, p.key, p.key.count)
         == 1, .pairing)
   }
+  fileprivate func addProvisioningProfile(_ cms: Data) throws {
+    // The native API emits one bounded fixed Install request over the already
+    // authenticated misagent TLS service. No generic mutation path.
+    var buf = [UInt8](repeating: 0, count: 65536)
+    let n = rd_install_profile(handle, Array(cms), cms.count, &buf, 65536)
+    try check(n > 0, .transport)
+    let response = try plist(Data(buf.prefix(Int(n))))
+    try check(response["Error"] == nil && response["Status"] as? Int == 0, .transport)
+  }
   func ask(_ r: Row, cap: Int = 1_048_576) throws -> Row {
     let d = try PropertyListSerialization.data(fromPropertyList: r, format: .xml, options: 0)
     var buf = [UInt8](repeating: 0, count: cap)
@@ -51,6 +60,44 @@ struct Live {
 }
 enum Probe {
   static func read(pairing: Data, trust: AppleTrust) throws -> Live {
+    try connection(pairing: pairing, trust: trust) { first, _, _ in Live(first) }
+  }
+  static func prepareRenewal(pairing: Data, cms: Data, trust: AppleTrust) throws -> RenewalPlan {
+    try connection(pairing: pairing, trust: trust) { first, _, _ in
+      try checkedPlan(first: first, cms: cms, trust: trust, now: Date())
+    }
+  }
+  // Read-only presence check after an uncertain attempt. Does NOT establish
+  // previous inventory retention or adopted expiry; never clears the write latch.
+  static func candidatePresent(pairing: Data, cms: Data, trust: AppleTrust) throws -> Bool {
+    try connection(pairing: pairing, trust: trust) { first, _, _ in
+      let p = try Profile(trust.verified(cms), first.who, digest: hash(cms), now: Date())
+      try trust.developer(p.cert, first.who.team)
+      try check(first.who.build == "147" && p.grants == first.who.grants
+        && first.records.allSatisfy { $0.cert == p.cert }, .permission)
+      return first.records.contains(p)
+    }
+  }
+  // No mutation caller can bypass the plan checks or pass a command. Both
+  // current reads and write/readback share the same pinned TLS connection.
+  static func addRenewal(pairing: Data, cms: Data, trust: AppleTrust,
+                         plan: RenewalPlan, permit: InstallPermit) throws {
+    try connection(pairing: pairing, trust: trust) { first, profiles, reRead in
+      let freshlyVerified = try checkedPlan(first: first, cms: cms, trust: trust, now: Date())
+      try check(freshlyVerified == plan, .readback)
+      let latest = try reRead()
+      try ProfileAddition.execute(plan: freshlyVerified, live: latest, now: Date(),
+        permit: permit, send: { try profiles.addProvisioningProfile(cms) },
+        readback: reRead)
+    }
+  }
+  private static func checkedPlan(first: Inventory, cms: Data, trust: AppleTrust, now: Date) throws -> RenewalPlan {
+    let candidate = try Profile(trust.verified(cms), first.who, digest: hash(cms), now: now)
+    try trust.developer(candidate.cert, first.who.team)
+    return try RenewalPlan(before: first, candidate: candidate, now: now)
+  }
+  private static func connection<T>(pairing: Data, trust: AppleTrust,
+    operation: (Inventory, Link, () throws -> Inventory) throws -> T) throws -> T {
     let pair = try Pair(pairing)
     let lockdown = try Link(62078)
     let response = try lockdown.ask(
@@ -112,10 +159,13 @@ enum Probe {
       }
       return try trust.collect(blobs, who: before, now: Date())
     }
-    let first = try inventory()
-    try check(
-      try first == inventory() && before == installed() && device == value("UniqueDeviceID"),
-      .readback)
-    return Live(first)
+    func reRead() throws -> Inventory {
+      let result = try inventory()
+      try check(try result == inventory() && before == installed() &&
+        device == value("UniqueDeviceID"), .readback)
+      return result
+    }
+    let first = try reRead()
+    return try operation(first, serviceProfiles, reRead)
   }
 }

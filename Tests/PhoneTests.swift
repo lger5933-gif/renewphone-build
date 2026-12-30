@@ -166,4 +166,142 @@ final class PhoneTests: XCTestCase {
     let bytes = try await Release.fetch(confirmed: true)
     XCTAssertEqual(bytes.count, Release.length)
   }
+
+  // 147 profile-only: one exact active record and all same developer cert.
+  var claims147: Row {
+    var c = claims
+    c["com.apple.security.application-groups"] = ["group.com.lgerkino.app"]
+    c["keychain-access-groups"] = [t + ".*"]
+    return c
+  }
+  var app147: Row {
+    var a = app
+    a["TeamIdentifier"] = nil
+    a["CFBundleVersion"] = "147"
+    a["CFBundleShortVersionString"] = "2.7.147"
+    a["Entitlements"] = claims147
+    return a
+  }
+  var who147: Identity { try! Identity(app147, device: d) }
+  func row147(_ n: Int, exact: Bool = true) -> Row {
+    var r = record(n)
+    if exact { r["Entitlements"] = claims147 }
+    return r
+  }
+  func profile147(_ n: Int, row: Row? = nil) throws -> Profile {
+    try Profile(row ?? row147(n), who147, digest: "synthetic-\(n)", now: now)
+  }
+  func inventory147() throws -> Inventory {
+    var records = try (0..<14).map { try profile147($0, row: row147($0, exact: false)) }
+    records.append(try profile147(14))
+    return try Inventory(who147, records)
+  }
+  func plan147() throws -> RenewalPlan {
+    try RenewalPlan(before: inventory147(), candidate: profile147(15), now: now)
+  }
+  func test147ExactIdentityAndLegacySeparation() throws {
+    XCTAssertFalse(who147.explicitTeam)
+    XCTAssertEqual(who147.build, "147")
+    XCTAssertFalse(try inventory147().matchesBaseline)
+    XCTAssertThrowsError(try inv().candidate(profile147(15), now: now))
+    XCTAssertThrowsError(try RenewalPlan(before: inv(), candidate: p(record(15)), now: now))
+    for key in ["com.apple.security.application-groups", "keychain-access-groups"] {
+      var a = app147, c = claims147
+      c[key] = nil
+      a["Entitlements"] = c
+      XCTAssertThrowsError(try Identity(a, device: d))
+      c[key] = ["x", "y"]
+      a["Entitlements"] = c
+      XCTAssertThrowsError(try Identity(a, device: d))
+    }
+    var a = app147, c = claims147
+    c["extra"] = true
+    a["Entitlements"] = c
+    XCTAssertThrowsError(try Identity(a, device: d))
+    a = app147
+    a["TeamIdentifier"] = "AAAAA00000"
+    XCTAssertThrowsError(try Identity(a, device: d))
+  }
+  func test147RejectChangedGrantDeviceCertDuplicateOrOld() throws {
+    let i = try inventory147()
+    let good = try profile147(15)
+    XCTAssertEqual(try RenewalPlan(before: i, candidate: good, now: now).candidate, good)
+    for key in ["com.apple.security.application-groups", "keychain-access-groups"] {
+      var r = row147(15), c = claims147
+      c[key] = ["foreign"]
+      r["Entitlements"] = c
+      XCTAssertThrowsError(try RenewalPlan(before: i, candidate: profile147(15, row: r), now: now))
+    }
+    for (key, value) in [
+      "DeveloperCertificates": [Data([4, 5, 6])],
+      "ProvisionedDevices": [d, "12345678-0000000000000000"],
+      "UUID": row147(14)["UUID"]!,
+      "CreationDate": row147(14)["CreationDate"]!,
+      "ExpirationDate": row147(14)["ExpirationDate"]!
+    ] as Row {
+      var row = row147(15)
+      row[key] = value
+      XCTAssertThrowsError(try RenewalPlan(before: i, candidate: profile147(15, row: row), now: now))
+    }
+    let historicalOnly = try Inventory(who147, Array(i.records.dropLast()))
+    XCTAssertThrowsError(try RenewalPlan(before: historicalOnly, candidate: good, now: now))
+    var r = row147(0, exact: false)
+    r["DeveloperCertificates"] = [Data([9])]
+    let oldDifferentCert = try Inventory(who147, [try profile147(0, row: r)] + Array(i.records.dropFirst()))
+    XCTAssertThrowsError(try RenewalPlan(before: oldDifferentCert, candidate: good, now: now))
+    XCTAssertThrowsError(try RenewalPlan(before: i, candidate: good, now: good.end.addingTimeInterval(-3500)))
+  }
+  func test147GateIsSingleUseAndNoWriteBeforeAuthOrAfterInvalidation() throws {
+    let plan = try plan147()
+    var sends = 0
+    let after = try Inventory(who147, plan.before.records + [plan.candidate])
+    let denied = InstallPermit(afterUserAuthentication: false)
+    XCTAssertThrowsError(try ProfileAddition.execute(plan: plan, live: plan.before, now: now,
+      permit: denied, send: { sends += 1 }, readback: { after }))
+    XCTAssertEqual(sends, 0)
+    let cancelled = InstallPermit(afterUserAuthentication: true)
+    cancelled.invalidate()
+    XCTAssertThrowsError(try ProfileAddition.execute(plan: plan, live: plan.before, now: now,
+      permit: cancelled, send: { sends += 1 }, readback: { after }))
+    XCTAssertEqual(sends, 0)
+    let stale = try Inventory(who147, Array(plan.before.records.dropFirst()))
+    let allowed = InstallPermit(afterUserAuthentication: true)
+    XCTAssertThrowsError(try ProfileAddition.execute(plan: plan, live: stale, now: now,
+      permit: allowed, send: { sends += 1 }, readback: { after }))
+    XCTAssertEqual(sends, 0)
+    XCTAssertFalse(allowed.hasBegun)
+    try ProfileAddition.execute(plan: plan, live: plan.before, now: now,
+      permit: allowed, send: { sends += 1 }, readback: { after })
+    XCTAssertTrue(allowed.hasBegun)
+    XCTAssertEqual(sends, 1)
+    XCTAssertThrowsError(try ProfileAddition.execute(plan: plan, live: plan.before, now: now,
+      permit: allowed, send: { sends += 1 }, readback: { after }))
+    XCTAssertEqual(sends, 1)
+  }
+  func test147MissingOrChangedReadbackIsUncertainAndNoFallback() throws {
+    let plan = try plan147()
+    var sends = 0, reads = 0
+    for after in [
+      plan.before,
+      try Inventory(who147, Array(plan.before.records.dropFirst()) + [plan.candidate]),
+      try Inventory(who147, plan.before.records + [plan.candidate, profile147(16)])
+    ] {
+      let permit = InstallPermit(afterUserAuthentication: true)
+      XCTAssertThrowsError(try ProfileAddition.execute(plan: plan, live: plan.before, now: now,
+        permit: permit, send: { sends += 1 }, readback: { reads += 1; return after })) { error in
+          guard let e = error as? Stop, case .mutationUnknown = e else { return XCTFail("must be uncertain") }
+        }
+      XCTAssertTrue(permit.hasBegun)
+    }
+    XCTAssertEqual(sends, 3); XCTAssertEqual(reads, 3)
+    let permit = InstallPermit(afterUserAuthentication: true)
+    XCTAssertThrowsError(try ProfileAddition.execute(plan: plan, live: plan.before, now: now,
+      permit: permit, send: { sends += 1; throw Stop.transport }, readback: {
+        reads += 1
+        return plan.before
+      })) { error in
+        guard let e = error as? Stop, case .mutationUnknown = e else { return XCTFail("must be uncertain") }
+      }
+    XCTAssertEqual(sends, 4); XCTAssertEqual(reads, 3)
+  }
 }

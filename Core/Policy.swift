@@ -7,7 +7,7 @@ import Foundation
 
 enum Stop: Error {
   case transport, pairing, untrusted, identity, permission, inventory, expired, readback, source,
-    consent, paused
+    consent, paused, mutationUnknown
 }
 typealias Row = [String: Any]
 let baseID = "com.lgerkino.app"
@@ -58,7 +58,7 @@ enum Grant: Equatable {
   }
 }
 struct Identity: Equatable {
-  let team: String, device: String, explicitTeam: Bool
+  let team: String, device: String, explicitTeam: Bool, build: String, grants: Grant
   var bundle: String { baseID + "." + team }
   var app: String { team + "." + bundle }
   init(_ row: Row, device: String) throws {
@@ -68,19 +68,33 @@ struct Identity: Equatable {
     self.team = t
     self.device = try udid(device)
     self.explicitTeam = row["TeamIdentifier"] != nil
+    guard let b = row["CFBundleVersion"] as? String, b == "143" || b == "147"
+    else { throw Stop.identity }
+    self.build = b
+    self.grants = try Grant(e)
     try check(
       (!explicitTeam || row["TeamIdentifier"] as? String == t)
         && row["CFBundleIdentifier"] as? String == bundle
-        && row["CFBundleVersion"] as? String == "143"
-        && row["CFBundleShortVersionString"] as? String == "2.7.143"
+        && row["CFBundleShortVersionString"] as? String == "2.7." + b
         && strictTrue(row["ProfileValidated"]), .identity)
-    try check(
-      try Grant(e) == Grant([teamKey: t, appKey: app, "get-task-allow": true] as Row), .permission)
+    var expected: Row = [teamKey: t, appKey: app, "get-task-allow": true]
+    if b == "147" {
+      // Only the observed five signed claims. Exact group values are bound to
+      // the current authenticated device read, never to caller-supplied names.
+      for key in ["com.apple.security.application-groups", "keychain-access-groups"] {
+        guard let group = e[key] as? [String], group.count == 1,
+          (1...255).contains(group[0].utf8.count),
+          group[0].utf8.allSatisfy({ $0 > 32 && $0 < 127 })
+        else { throw Stop.permission }
+        expected[key] = group
+      }
+    }
+    try check(try grants == Grant(expected), .permission)
   }
 }
 struct Profile: Equatable {
   let scope: Identity
-  let id: UUID, issued: Date, end: Date, cert: Data, grants: Grant, digest: String
+  let id: UUID, issued: Date, end: Date, cert: Data, grants: Grant, digest: String, devices: [String]
   init(_ row: Row, _ who: Identity, digest: String, now: Date) throws {
     guard let ent = row["Entitlements"] as? Row, ent[appKey] as? String == who.app,
       ent[teamKey] as? String == who.team,
@@ -95,7 +109,10 @@ struct Profile: Equatable {
       let finish = row["ExpirationDate"] as? Date, start <= now, start < finish,
       finish.timeIntervalSince(start) <= 7 * 86400 + 60
     else { throw Stop.inventory }
-    try check(try devices.map(udid).filter { $0 == who.device }.count == 1, .inventory)
+    let normalized = try devices.map(udid)
+    try check((1...128).contains(normalized.count) && Set(normalized).count == normalized.count
+      && normalized.filter { $0 == who.device }.count == 1, .inventory)
+    self.devices = normalized.sorted()
     scope = who
     id = uuid
     issued = start
@@ -119,7 +136,7 @@ struct Inventory: Equatable {
     records.allSatisfy { $0.cert == records[0].cert && $0.grants == records[0].grants }
   }
   // Two identical but truncated inventories must not supersede the measured 143 baseline.
-  var matchesBaseline: Bool { who.explicitTeam && consistent && records.count >= 14 }
+  var matchesBaseline: Bool { who.build == "143" && who.explicitTeam && consistent && records.count >= 14 }
   func candidate(_ new: Profile, now: Date) throws {
     try check(
       new.scope == who && matchesBaseline && records[0].grants == new.grants
@@ -172,5 +189,77 @@ struct AppleTrust {
     let inv = try Inventory(who, records)
     for cert in Set(inv.records.map(\.cert)) { try developer(cert, who.team) }
     return inv
+  }
+}
+
+// No local signing key is needed to add an independently Apple-signed profile.
+// The active/adopted profile remains unknown: inventory is not launch evidence.
+struct RenewalPlan: Equatable {
+  let before: Inventory
+  let candidate: Profile
+  var previousLatest: Date { before.records.map(\.end).max()! }
+  init(before i: Inventory, candidate p: Profile, now: Date) throws {
+    try check(i.who.build == "147" && p.scope == i.who, .identity)
+    try check(i.records.allSatisfy { $0.cert == p.cert } && p.grants == i.who.grants, .permission)
+    // An exact active prior grant must exist. Historical mismatched-grant
+    // records are retained but cannot authorize a candidate.
+    let exact = i.records.filter { $0.grants == i.who.grants && $0.end > now }
+    try check(!exact.isEmpty && exact.allSatisfy { $0.devices == p.devices }, .permission)
+    try check(p.issued <= now && p.end.timeIntervalSince(now) > 3600, .expired)
+    try check(i.records.count < 128 && i.records.allSatisfy {
+      $0.id != p.id && $0.digest != p.digest && $0.issued < p.issued && $0.end < p.end
+    }, .inventory)
+    before = i
+    candidate = p
+  }
+  func confirm(before live: Inventory, now: Date) throws {
+    try check(live == before, .readback)
+    try check(try RenewalPlan(before: live, candidate: candidate, now: now) == self, .readback)
+  }
+  func verify(after live: Inventory) throws {
+    // Exactly old records + the independently verified candidate; no removal,
+    // altered digest, unexpected additions or identity change may count.
+    let expected = try Inventory(before.who, before.records + [candidate])
+    try check(live == expected, .readback)
+  }
+}
+
+// Single-use gate: invalidating before begin prevents a write; once begin has
+// occurred, transport may already have sent data and outcome is uncertain
+// until exact readback. No retry or fallback is provided.
+final class InstallPermit: @unchecked Sendable {
+  private let lock = NSLock()
+  private let authenticated: Bool
+  private var invalid = false
+  private var began = false
+  init(afterUserAuthentication authenticated: Bool) { self.authenticated = authenticated }
+  func invalidate() {
+    lock.lock(); defer { lock.unlock() }
+    invalid = true
+  }
+  var hasBegun: Bool {
+    lock.lock(); defer { lock.unlock() }
+    return began
+  }
+  func begin() throws {
+    lock.lock(); defer { lock.unlock() }
+    try check(authenticated && !invalid && !began, .consent)
+    began = true
+  }
+}
+
+// The only write callback is invoked once, after preview and fresh validation.
+// Any failure after begin is uncertain, even a negative service response: data
+// could have been accepted but not successfully acknowledged.
+enum ProfileAddition {
+  static func execute(plan: RenewalPlan, live: Inventory, now: Date,
+                      permit: InstallPermit, send: () throws -> Void,
+                      readback: () throws -> Inventory) throws {
+    try plan.confirm(before: live, now: now)
+    try permit.begin()
+    do {
+      try send()
+      try plan.verify(after: readback())
+    } catch { throw Stop.mutationUnknown }
   }
 }

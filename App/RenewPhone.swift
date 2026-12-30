@@ -1,211 +1,301 @@
+import Darwin
+import Combine
 import LocalAuthentication
-import Security
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 @main
 struct RenewPhone: App {
   var body: some Scene { WindowGroup { Panel() } }
 }
 
-private enum Choice { case probe, profile, proof, localIPA }
+private enum Choice { case profile, pairing }
+
+// The document picker must grant a local file in an actual app Documents
+// directory. Refuse provider caches, iCloud, symlinks and unsupported paths.
+// No file is written by this client; a pairing record stays in memory only.
 private func localFile(_ url: URL, max: Int) throws -> Data {
-  guard url.startAccessingSecurityScopedResource() else { throw Stop.consent }
-  defer { url.stopAccessingSecurityScopedResource() }
+  guard url.isFileURL else { throw Stop.consent }
+  let scoped = url.startAccessingSecurityScopedResource()
+  defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+  // No security-scoped grant is necessary for the app's *own* Documents.
+  // For all other providers require the picker-issued local permission.
+  let own = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+    .resolvingSymlinksInPath().standardizedFileURL.path
+  let chosen = url.resolvingSymlinksInPath().standardizedFileURL.path
+  guard scoped || (own.map { chosen.hasPrefix($0 + "/") } ?? false) else { throw Stop.consent }
   let v = try url.resourceValues(forKeys: [
     .isRegularFileKey, .isSymbolicLinkKey, .isUbiquitousItemKey, .fileSizeKey,
   ])
-  guard url.isFileURL, v.isRegularFile == true, v.isSymbolicLink != true,
-    v.isUbiquitousItem != true,
-    let n = v.fileSize, (1...max).contains(n)
+  let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+  let components = URL(fileURLWithPath: path).pathComponents
+  // /private/var/mobile/Containers/Data/Application/<UUID>/Documents/<file>
+  let prefix = ["/", "private", "var", "mobile", "Containers", "Data", "Application"]
+  let alternate = ["/", "var", "mobile", "Containers", "Data", "Application"]
+  let nPrefix: Int
+  if components.starts(with: prefix) { nPrefix = prefix.count }
+  else if components.starts(with: alternate) { nPrefix = alternate.count }
   else { throw Stop.consent }
-  let f = try FileHandle(forReadingFrom: url)
+  guard components.count >= nPrefix + 3,
+        UUID(uuidString: components[nPrefix]) != nil,
+        components[nPrefix + 1] == "Documents",
+        v.isRegularFile == true, v.isSymbolicLink != true, v.isUbiquitousItem != true,
+        let n = v.fileSize, (1...max).contains(n)
+  else { throw Stop.consent }
+  let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+  guard fd >= 0 else { throw Stop.consent }
+  let f = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
   defer { try? f.close() }
-  guard let data = try f.read(upToCount: max + 1), data.count == n else { throw Stop.consent }
+  var before = stat()
+  guard fstat(fd, &before) == 0, before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+        before.st_size == off_t(n) else { throw Stop.consent }
+  var data = Data()
+  while data.count <= max {
+    guard let part = try f.read(upToCount: min(65536, max + 1 - data.count)),
+          !part.isEmpty else { break }
+    data.append(part)
+  }
+  var after = stat()
+  guard data.count == n, fstat(fd, &after) == 0,
+        before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+        before.st_size == after.st_size,
+        before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+        before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec
+  else { throw Stop.consent }
   return data
 }
+
+private final class ForegroundInvalidation {
+  private var observers: [NSObjectProtocol] = []
+  init(permit: InstallPermit) {
+    let center = NotificationCenter.default
+    for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                 UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification] {
+      observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in
+        permit.invalidate()
+      })
+    }
+  }
+  deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
+}
+
+private struct Prepared {
+  let cms: Data
+  let pairing: Data
+  let plan: RenewalPlan
+}
+
 private struct Panel: View {
   @Environment(\.scenePhase) var phase
-  @State private var text = "自动续签已暂停。没有读取设备。"
-  @State private var choice = Choice.probe
+  @AppStorage("RenewPhone29.pendingProfileWrite") private var unresolved = false
+  @State private var text = "尚未读设备。不会自动安装或续签。"
+  @State private var choice: Choice = .profile
   @State private var picker = false
   @State private var busy = false
-  @State private var confirm = false
-  @State private var ack = false
-  @State private var source: Data?
-  @State private var fresh: Data?
+  @State private var vpn = false
+  @State private var confirming = false
+  @State private var cms: Data?
+  @State private var prepared: Prepared?
   @State private var epoch = UUID()
+  @State private var permit: InstallPermit?
+  @State private var auth: LAContext?
+
   var body: some View {
     NavigationStack {
       Form {
-        Section("开发测试 · 下载校验") {
+        Section("2.9 · 仅添加描述文件") {
           Text(text).font(.callout)
-          if busy { ProgressView("正在请求或核验，请保持页面打开") }
-          Text("此开发版不安装、不续期、不登录。配对文件含敏感密钥，仅选择「我的 iPhone」里的本人文件。不得发送给任何人。").font(.footnote)
-        }
-        Section("本机回环（旧 143 基线，暂不支持 147）") {
-          Toggle("我已开启可信本机 VPN，授权本次只读查询", isOn: $ack)
-          Button("选择本机配对文件并核对") {
-            choice = .probe
-            picker = true
-          }.disabled(!ack)
-        }
-        Section("官方更新候选") {
-          Button("核验并下载 147（约 40 MB）") { confirm = true }
-          Button("选择本地官方 147 IPA 并校验") {
-            choice = .localIPA
-            picker = true
+          if busy { ProgressView("正在核验，请保持前台") }
+          Text("仅支持此 iPhone 已安装的 Lgerkino 2.7.147。不能下载新描述文件、签 IPA、重装应用或自动续签。新描述文件只能来自本人已授权的 Apple 开发者门户。").font(.footnote)
+          if unresolved {
+            Text("之前添加操作可能已经发送，结果尚未确认；写入已锁定。只能只读核对，不会重试。").foregroundStyle(.red)
           }
-          Text(source == nil ? "未暂存。仅向官方 GitHub 请求固定版本。" : "官方原包已在内存核验，未安装。")
         }
-        Section("开发者密钥持有证明") {
-          Text("需要新的 Apple 描述文件和本应用钥匙串中同一张证书的签名身份。仅签署一次性挑战，不能签 IPA。")
-          Button("选择新的 .mobileprovision") {
+        Section("1 · 本机文件与可信 VPN") {
+          Toggle("已开启本人可信的本机回环 VPN；授权本次查询", isOn: $vpn)
+          Button("选择本人新 .mobileprovision") {
             choice = .profile
             picker = true
-          }.disabled(source == nil)
-          Button("再次选择配对文件并授权验证") {
-            choice = .proof
+          }
+          Text(cms == nil ? "未选择文件" : "Apple CMS 已验证，尚未匹配当前设备。")
+          Button(unresolved ? "选择本机配对文件并只读核对" : "选择本机配对文件，预览添加方案") {
+            choice = .pairing
             picker = true
-          }.disabled(!ack || source == nil || fresh == nil)
-          Button("清空内存中的候选资料", role: .destructive) { clear() }
+          }.disabled(!vpn || cms == nil)
+          Text("配对文件含敏感密钥。仅从「我的 iPhone」内的真实本地 Documents 文件夹选择本人文件，不要发送给任何人、不要选云盘。切到后台会清除暂存。").font(.footnote)
         }
-      }.disabled(busy).navigationTitle("RenewPhone 2.8")
-        .confirmationDialog("从 GitHub 获取官方发布清单和原始 IPA？", isPresented: $confirm) {
-          Button("清单 + 原包校验下载") { run(nil, nil) }
-          Button("直接下载固定 SHA256 的官方原包") { run(nil, nil, direct: true) }
+        if let p = prepared {
+          Section("2 · 请核对并明确授权") {
+            Text("已装版本 147；证书、设备、完整签名权限和新旧描述文件均匹配。")
+            LabeledContent("现有文件数", value: "\(p.plan.before.records.count)")
+            LabeledContent("现有文件最晚到期", value: p.plan.previousLatest.formatted(date: .abbreviated, time: .shortened))
+            LabeledContent("新文件到期", value: p.plan.candidate.end.formatted(date: .abbreviated, time: .shortened))
+            Text("只添加这一份描述文件，不删除旧文件，不吊销证书，不重装、不覆盖应用。这里无法证明系统实际采用哪个描述文件，也不能预先保证有效期延长。")
+              .font(.footnote)
+            Button("授权：只添加新描述文件") { confirming = true }
+              .disabled(unresolved || !vpn)
+          }
         }
-        .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
-          if case .success(let url) = result { run(choice, url) } else { clear() }
-        }
-        .onChange(of: phase) { _, s in if s == .background { clear() } }
+        Button("清除内存中的暂存", role: .destructive) { clear() }
+      }
+      .disabled(busy)
+      .navigationTitle("RenewPhone 2.9")
+      .confirmationDialog("确认仅向本机添加已预览的描述文件？", isPresented: $confirming, titleVisibility: .visible) {
+        Button("确认添加并进行生物识别") { add() }
+        Button("取消", role: .cancel) { }
+      }
+      .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
+        if case .success(let url) = result { select(choice, url) }
+        else { clear() }
+      }
+      .onChange(of: phase) { _, next in
+        if next == .background || (next != .active && permit != nil) { clear() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+        // Face ID can temporarily resign active before a permit is created.
+        // Once the gate exists, invalidation is immediate on lifecycle exit.
+        if permit != nil { clear() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+        clear()
+      }
     }
   }
-  private func clear() {
+
+  @MainActor private func clear() {
+    let mayHaveSent = permit?.hasBegun ?? false
+    permit?.invalidate()
+    auth?.invalidate()
     epoch = UUID()
-    source = nil
-    fresh = nil
-    ack = false
-    text = "已暂停。没有安装或更新。"
+    prepared = nil
+    cms = nil
+    vpn = false
+    confirming = false
+    if mayHaveSent || unresolved {
+      text = "已暂停。写入可能已经发送；正在核对或状态未知，禁止自动重试。"
+    } else {
+      text = "已暂停，暂存清空。"
+    }
   }
-  @MainActor private func run(_ kind: Choice?, _ url: URL?, direct: Bool = false) {
-    guard !busy else { return }
+
+  @MainActor private func select(_ kind: Choice, _ url: URL) {
+    guard !busy, phase == .active else { return }
+    prepared = nil
     let ticket = epoch
-    let ipa = source
-    let profile = fresh
-    let approved = ack
+    let approved = vpn
+    let prior = cms
+    let observeOnly = unresolved
     busy = true
-    text = "正在核对，自动续签仍暂停。"
-    if kind != .profile { ack = false }
+    text = "正在核验选中的本机文件…"
     Task {
       defer { busy = false }
       do {
-        if kind == nil {
-          let bytes: Data
-          if direct { bytes = try await Release.fetchPinnedAsset(confirmed: true) }
-          else { bytes = try await Release.fetch(confirmed: true) }
-          guard epoch == ticket else { return }
-          source = bytes
-          fresh = nil
-          text = "147 原包摘要一致。设备安装版本未改变。"
-          return
-        }
-        guard let url = url, let dir = Bundle.main.resourceURL else { throw Stop.consent }
-        if kind == .localIPA {
+        guard let dir = Bundle.main.resourceURL else { throw Stop.untrusted }
+        let trust = try AppleTrust(dir: dir)
+        if kind == .profile {
+          cms = nil
           let bytes = try await Task.detached {
-            let b = try localFile(url, max: Release.length)
-            try Release.validateDownloaded(b)
+            let b = try localFile(url, max: 1_048_576)
+            _ = try trust.verified(b)
             return b
           }.value
-          guard epoch == ticket, phase == .active else { throw Stop.paused }
-          source = bytes
-          fresh = nil
-          text = "147 本地原包 SHA256 一致；未安装。"
+          guard ticket == epoch, phase == .active else { throw Stop.paused }
+          cms = bytes
+          text = "Apple CMS 已验证。选择本机配对文件以核对设备和候选。"
           return
         }
-        if kind == .profile {
-          let b = try localFile(url, max: 1_048_576)
-          _ = try AppleTrust(dir: dir).verified(b)
-          fresh = b
-          text = "Apple CMS 已核验。尚未匹配本机身份。"
-          return
+        guard approved, let bytes = prior else { throw Stop.consent }
+        let pairing = try await Task.detached { try localFile(url, max: 262144) }.value
+        if observeOnly {
+          let present = try await Task.detached {
+            try Probe.candidatePresent(pairing: pairing, cms: bytes, trust: trust)
+          }.value
+          guard ticket == epoch, phase == .active else { throw Stop.paused }
+          cms = nil
+          text = present
+            ? "候选文件在本机列表中，与当前签名权限一致；无法证明系统采用，也无法证明之前的旧文件全部保留。仍禁止写入。"
+            : "本次完整只读核对未找到候选，先前结果仍未知，禁止重复添加。"
+        } else {
+          let plan = try await Task.detached {
+            try Probe.prepareRenewal(pairing: pairing, cms: bytes, trust: trust)
+          }.value
+          guard ticket == epoch, phase == .active else { throw Stop.paused }
+          prepared = Prepared(cms: bytes, pairing: pairing, plan: plan)
+          text = "预览通过。未发送任何添加请求；请查看详细有效期，另行授权。"
         }
-        guard approved else { throw Stop.consent }
-        let pair = try localFile(url, max: 262144)
-        let trust = try AppleTrust(dir: dir)
-        let live = try await Task.detached { try Probe.read(pairing: pair, trust: trust) }.value
-        guard ticket == epoch, phase == .active else { throw Stop.paused }
-        let i = live.inventory
-        if kind == .probe {
-          let match = i.matchesBaseline
-          text =
-            "读到 143 和 \(i.records.count) 份匹配描述文件。\(match ? "身份字段和授权一致。" : "低于历史数量、团队字段缺失或授权不一致，禁止签名。")实际使用的描述文件与期限未知，已暂停。"
-          return
-        }
-        guard let ipa = ipa, let profile = profile else { throw Stop.paused }
-        let auth = LAContext()
-        guard
-          try await auth.evaluatePolicy(
-            .deviceOwnerAuthentication, localizedReason: "授权一次本地密钥持有证明，不安装应用"), ticket == epoch,
-          phase == .active
-        else { throw Stop.consent }
-        let again = try await Task.detached { try Probe.read(pairing: pair, trust: trust) }.value
-        guard ticket == epoch, phase == .active else { throw Stop.paused }
-        try Owner.prove(first: live, second: again, profile: profile, trust: trust, ipa: ipa)
-        fresh = nil
-        text = "本地密钥挑战签名与验签通过。未签署 IPA，未续期。"
       } catch {
         guard ticket == epoch else { return }
         clear()
-        switch error {
-        case let problem as DownloadProblem:
-          text = "下载或校验停止：" + problem.message
-        case Stop.transport: text = "已暂停。请检查本机 VPN、设备解锁和服务 TLS。"
-        case Stop.pairing: text = "已暂停。配对格式、设备证书或加密会话不匹配。"
-        case Stop.source: text = "已暂停。官方来源请求或摘要核验失败。"
-        case Stop.identity, Stop.permission, Stop.inventory, Stop.expired, Stop.readback:
-          text = "已暂停。设备身份、权限、期限或两次回读不符合要求。"
-        case Stop.untrusted: text = "已暂停。无法验证 Apple 描述文件、证书或本地同证书密钥。"
-        default: text = "已暂停。未完成本机授权或核验。"
+        if !unresolved { show(error) }
+      }
+    }
+  }
+
+  @MainActor private func add() {
+    guard !busy, !unresolved, vpn, phase == .active,
+          UIApplication.shared.applicationState == .active,
+          let p = prepared, let dir = Bundle.main.resourceURL
+    else { return }
+    let ticket = epoch
+    let context = LAContext()
+    auth = context
+    busy = true
+    text = "等待本机生物识别确认。尚未写入。"
+    Task {
+      defer { busy = false; auth = nil; permit = nil; prepared = nil; cms = nil; vpn = false }
+      var gate: InstallPermit?
+      do {
+        var unavailable: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &unavailable),
+              try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                localizedReason: "仅向本机添加已经预览的 Apple 描述文件，不重新安装或删除应用"),
+              ticket == epoch, phase == .active,
+              UIApplication.shared.applicationState == .active
+        else { throw Stop.consent }
+        let trust = try AppleTrust(dir: dir)
+        let g = InstallPermit(afterUserAuthentication: true)
+        let foreground = ForegroundInvalidation(permit: g)
+        gate = g
+        permit = g
+        guard ticket == epoch, phase == .active,
+              UIApplication.shared.applicationState == .active else {
+          throw Stop.paused
+        }
+        // Conservative latch before starting worker. If the app is interrupted,
+        // next launch does not assume a successful write or attempt another.
+        unresolved = true
+        text = "认证通过，正在同一可信连接复核并准备只添加描述文件。不要切换 VPN。"
+        try await Task.detached {
+          // Retain synchronous lifecycle invalidation through the worker.
+          defer { withExtendedLifetime(foreground) {} }
+          try Probe.addRenewal(pairing: p.pairing, cms: p.cms, trust: trust, plan: p.plan, permit: g)
+        }.value
+        unresolved = false
+        text = "新描述文件已添加并回读一致，原有文件均保留且已装身份未变。实际采用和到期日仍未知；请在旧文件最晚到期后验证能否启动。"
+      } catch {
+        if gate?.hasBegun == true {
+          unresolved = true
+          text = "添加请求可能已发送；未能完整回读确认。保留原数据，不重试、不卸载。只能只读核对。"
+        } else {
+          unresolved = false
+          if ticket == epoch { show(error) }
+          else { text = "前台状态已改变，添加请求未开始。已暂停。" }
         }
       }
     }
   }
-}
 
-// No caller-supplied payload to sign, no shared access group and no key export.
-private enum Owner {
-  static func prove(first: Live, second: Live, profile: Data, trust: AppleTrust, ipa: Data) throws {
-    let i = first.inventory
-    try check(i == second.inventory, .readback)
-    try Release.validate(ipa)
-    let candidate = try Profile(trust.verified(profile), i.who, digest: hash(profile), now: Date())
-    try i.candidate(candidate, now: Date())
-    try trust.developer(candidate.cert, i.who.team)
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassIdentity, kSecAttrLabel as String: "RenewPhone.Owner",
-      kSecReturnRef as String: true, kSecMatchLimit as String: kSecMatchLimitOne,
-      kSecAttrSynchronizable as String: false,
-    ]
-    var result: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let result = result,
-      CFGetTypeID(result) == SecIdentityGetTypeID()
-    else { throw Stop.untrusted }
-    let identity = result as! SecIdentity
-    var cert: SecCertificate?
-    var key: SecKey?
-    guard SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert = cert,
-      (SecCertificateCopyData(cert) as Data) == candidate.cert,
-      let pub = SecCertificateCopyKey(cert),
-      SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, let key = key
-    else { throw Stop.untrusted }
-    let challenge = Data(
-      "RenewPhone/2.7/possession-only\n\(UUID().uuidString)\n\(Release.pin)\n\(candidate.digest)\n\(i.who.app)"
-        .utf8)
-    let alg = SecKeyAlgorithm.rsaSignatureMessagePKCS1v15SHA256
-    guard SecKeyIsAlgorithmSupported(key, .sign, alg),
-      let signature = SecKeyCreateSignature(key, alg, challenge as CFData, nil),
-      SecKeyVerifySignature(pub, alg, challenge as CFData, signature, nil)
-    else { throw Stop.untrusted }
+  @MainActor private func show(_ error: Error) {
+    switch error {
+    case Stop.transport, Stop.pairing:
+      text = "停止。可信本机 VPN / 配对 TLS / 设备服务未通过；没有发送添加请求。"
+    case Stop.inventory, Stop.identity, Stop.permission, Stop.expired, Stop.readback:
+      text = "停止。候选需与已装 147 的完整权限、证书、设备、现有文件严格一致并具有更新期限。未发送添加请求。"
+    case Stop.untrusted:
+      text = "停止。Apple CMS 或开发者证书链未通过。未发送添加请求。"
+    default:
+      text = "停止。未完成本机文件授权、核验或生物识别。未发送添加请求。"
+    }
   }
 }

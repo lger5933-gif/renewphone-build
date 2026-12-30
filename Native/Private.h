@@ -1,5 +1,5 @@
 #include "Guard.h"
-#ifdef __APPLE__
+#if defined(__APPLE__) && !defined(RENEWPHONE_HOST_OPENSSL)
 #include <OpenSSL/ssl.h>
 #include <OpenSSL/pem.h>
 #include <OpenSSL/cms.h>

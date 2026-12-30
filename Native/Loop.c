@@ -96,11 +96,40 @@ static int transfer(rd_link *s,uint8_t *p,size_t n,int send){
     }
     return n==0;
 }
-int rd_exchange(rd_link *s,const uint8_t *req,size_t n,uint8_t *out,size_t cap){
-    if(!s||!req||!n||n>65536||!out||cap>8388608)return 0;
+static int exchange(rd_link *s,const uint8_t *req,size_t n,uint8_t *out,size_t cap,size_t max_req){
+    if(!s||!req||!n||n>max_req||!out||cap>8388608)return 0;
     uint32_t len=htonl((uint32_t)n);
     if(!transfer(s,(uint8_t*)&len,4,1)||!transfer(s,(uint8_t*)req,n,1)||
        !transfer(s,(uint8_t*)&len,4,0))return 0;
     len=ntohl(len);
     return len&&len<=cap&&transfer(s,out,len,0)?(int)len:0;
+}
+
+int rd_exchange(rd_link *s,const uint8_t *req,size_t n,uint8_t *out,size_t cap){
+    return exchange(s,req,n,out,cap,65536);
+}
+// Fixed typed misagent request. Only this command may exceed the ordinary
+// 64 KiB request limit. No caller-controlled command/XML and no plaintext
+// write: transport must already be authenticated to its exact paired leaf.
+int rd_install_profile(rd_link *s,const uint8_t *cms,size_t n,uint8_t *out,size_t cap){
+    if(!s||!s->tls||!SSL_is_init_finished(s->tls)||
+       SSL_get_verify_result(s->tls)!=X509_V_OK||!cms||n==0||n>1048576||
+       !out||cap==0||cap>65536)return 0;
+    static const char prefix[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+       "<plist version=\"1.0\"><dict><key>MessageType</key><string>Install</string>"
+       "<key>ProfileType</key><string>Provisioning</string><key>Profile</key><data>";
+    static const char suffix[]="</data></dict></plist>";
+    size_t encoded=4*((n+2)/3);
+    size_t len=sizeof(prefix)-1+encoded+sizeof(suffix)-1;
+    uint8_t *req=malloc(len+1);
+    if(!req)return 0;
+    memcpy(req,prefix,sizeof(prefix)-1);
+    int written=EVP_EncodeBlock(req+sizeof(prefix)-1,cms,(int)n);
+    int answer=0;
+    if(written==(int)encoded){
+        memcpy(req+sizeof(prefix)-1+encoded,suffix,sizeof(suffix)-1);
+        answer=exchange(s,req,len,out,cap,1400000);
+    }
+    free(req);
+    return answer;
 }

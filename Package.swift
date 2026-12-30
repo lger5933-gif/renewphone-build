@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "RenewPhone",
+  platforms: [.macOS(.v13), .iOS(.v16)],
   targets: [
     .target(
       name: "GuardC", path: "Native",
