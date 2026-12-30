@@ -13,11 +13,22 @@ struct RenewPhone: App {
 
 private enum Choice { case profile, pairing, inspect, ipa }
 
-// The document picker must grant a local file in an actual app Documents
-// directory. Refuse provider caches, iCloud, symlinks and unsupported paths.
-// No file is written by this client; a pairing record stays in memory only.
+private enum FileIssue: Error {
+  case access, location, type, empty, oversized, changed, read
+}
+
 private func localFile(_ url: URL, max: Int) throws -> Data {
-  guard url.isFileURL else { throw Stop.consent }
+  do {
+    return try readLocalFile(url, max: max)
+  } catch let issue as FileIssue {
+    throw issue
+  } catch {
+    throw FileIssue.read
+  }
+}
+
+private func readLocalFile(_ url: URL, max: Int) throws -> Data {
+  guard url.isFileURL else { throw FileIssue.location }
   let scoped = url.startAccessingSecurityScopedResource()
   defer { if scoped { url.stopAccessingSecurityScopedResource() } }
   // No security-scoped grant is necessary for the app's *own* Documents.
@@ -25,32 +36,25 @@ private func localFile(_ url: URL, max: Int) throws -> Data {
   let own = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
     .resolvingSymlinksInPath().standardizedFileURL.path
   let chosen = url.resolvingSymlinksInPath().standardizedFileURL.path
-  guard scoped || (own.map { chosen.hasPrefix($0 + "/") } ?? false) else { throw Stop.consent }
+  guard scoped || (own.map { chosen.hasPrefix($0 + "/") } ?? false) else { throw FileIssue.access }
   let v = try url.resourceValues(forKeys: [
-    .isRegularFileKey, .isSymbolicLinkKey, .isUbiquitousItemKey, .fileSizeKey,
+    .volumeIsLocalKey, .isRegularFileKey, .isSymbolicLinkKey, .isUbiquitousItemKey, .fileSizeKey,
   ])
-  let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-  let components = URL(fileURLWithPath: path).pathComponents
-  // /private/var/mobile/Containers/Data/Application/<UUID>/Documents/<file>
-  let prefix = ["/", "private", "var", "mobile", "Containers", "Data", "Application"]
-  let alternate = ["/", "var", "mobile", "Containers", "Data", "Application"]
-  let nPrefix: Int
-  if components.starts(with: prefix) { nPrefix = prefix.count }
-  else if components.starts(with: alternate) { nPrefix = alternate.count }
-  else { throw Stop.consent }
-  guard components.count >= nPrefix + 3,
-        UUID(uuidString: components[nPrefix]) != nil,
-        components[nPrefix + 1] == "Documents",
-        v.isRegularFile == true, v.isSymbolicLink != true, v.isUbiquitousItem != true,
-        let n = v.fileSize, (1...max).contains(n)
-  else { throw Stop.consent }
-  let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-  guard fd >= 0 else { throw Stop.consent }
+  guard v.isUbiquitousItem != true, v.volumeIsLocal == true else { throw FileIssue.location }
+  guard v.isRegularFile == true, v.isSymbolicLink != true else { throw FileIssue.type }
+  guard let n = v.fileSize else { throw FileIssue.read }
+  guard n > 0 else { throw FileIssue.empty }
+  guard n <= max else { throw FileIssue.oversized }
+  let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+  guard fd >= 0 else {
+    if errno == EACCES || errno == EPERM { throw FileIssue.access }
+    throw FileIssue.read
+  }
   let f = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
   defer { try? f.close() }
   var before = stat()
   guard fstat(fd, &before) == 0, before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-        before.st_size == off_t(n) else { throw Stop.consent }
+        before.st_size == off_t(n) else { throw FileIssue.changed }
   var data = Data()
   while data.count <= max {
     guard let part = try f.read(upToCount: min(65536, max + 1 - data.count)),
@@ -63,7 +67,7 @@ private func localFile(_ url: URL, max: Int) throws -> Data {
         before.st_size == after.st_size,
         before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
         before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec
-  else { throw Stop.consent }
+  else { throw FileIssue.changed }
   return data
 }
 
@@ -155,7 +159,7 @@ private struct Panel: View {
         Button("关闭回环并清除暂存", role: .destructive) { clear() }
       }
       .disabled(busy)
-      .navigationTitle("RenewPhone 2.9.2 · 294")
+      .navigationTitle("RenewPhone 2.9.2 · 295")
       .navigationBarTitleDisplayMode(.inline)
       .confirmationDialog("确认仅向本机添加已预览的描述文件？", isPresented: $confirming, titleVisibility: .visible) {
         Button("确认添加并进行生物识别") { add() }
@@ -445,8 +449,22 @@ private struct Panel: View {
       text = "新旧证书、权限范围或设备列表不一致。请保留原证书，不要重新签名。"
     case Stop.noActive:
       text = "未找到仍有效且完整覆盖当前权限的旧描述文件。已停止。"
+    case FileIssue.access:
+      text = "无法访问所选文件，请重新选择并允许访问。"
+    case FileIssue.location:
+      text = "无法确认文件位于本地存储，请从「我的 iPhone」选择已下载的文件。"
+    case FileIssue.type:
+      text = "请选择普通文件，不能选择文件夹或符号链接。"
+    case FileIssue.empty:
+      text = "所选文件为空，请重新导出。"
+    case FileIssue.oversized:
+      text = "文件超过大小限制，请检查所选文件是否正确。"
+    case FileIssue.changed:
+      text = "文件读取不完整或已发生变化，请等待保存完成后重新选择。"
+    case FileIssue.read:
+      text = "无法读取文件属性或内容，请确认文件可用后重试。"
     case Stop.consent:
-      text = "未获得本地文件或本人授权。请选「我的 iPhone」中本地 App 文件夹内的文件。"
+      text = "请先授权本次操作。"
     case Stop.identity:
       text = "设备、系统或已装应用不符合 147 基线。请保留原应用，不要卸载或重装。"
     case Stop.inventory, Stop.permission, Stop.expired, Stop.readback:
