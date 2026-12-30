@@ -58,6 +58,15 @@ final class PhoneTests: XCTestCase {
       XCTAssertEqual(rd_supported_local(inet_addr(address)), 0)
     }
   }
+  func testWindowsPairingIdentifiers() {
+    XCTAssertTrue(Pair.validIdentifier(UUID().uuidString))
+    let id = "SAMPLE01-" + String(repeating: "a", count: 18)
+    XCTAssertTrue(Pair.validIdentifier(id))
+    XCTAssertTrue(Pair.validIdentifier(id + "1"))
+    for bad in ["", "x", String(id.dropLast()), id + "12", id + "\n", id + "\0", id + ".", id + "/", id + "<"] {
+      XCTAssertFalse(Pair.validIdentifier(bad))
+    }
+  }
   func testProbeStagesRejectMissingPairBeforeDial() throws {
     XCTAssertThrowsError(try Pair(Data()))
     let remoteOnly = try PropertyListSerialization.data(fromPropertyList: ["identifier":"lab"], format: .binary, options: 0)

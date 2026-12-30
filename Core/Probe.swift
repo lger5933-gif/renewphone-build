@@ -6,11 +6,18 @@ import Foundation
 
 struct Pair {
   let host: String, buid: String, deviceCert: [UInt8], hostCert: [UInt8], key: [UInt8]
+  // Some Windows pairing records contain an opaque ASCII identifier
+  // instead of a UUID. The peer must still match the pinned certificate.
+  static func validIdentifier(_ s: String) -> Bool {
+    guard (1...64).contains(s.utf8.count) else { return false }
+    return UUID(uuidString: s) != nil ||
+      s.range(of: #"\A[A-Za-z0-9]{8}-[A-Za-z0-9]{18,19}\z"#, options: .regularExpression) != nil
+  }
   init(_ bytes: Data) throws {
     try check((1...262144).contains(bytes.count), .pairing)
     guard let d = try? plist(bytes) else { throw Stop.pairing }
-    guard let h = d["HostID"] as? String, UUID(uuidString: h) != nil,
-      let b = d["SystemBUID"] as? String, UUID(uuidString: b) != nil,
+    guard let h = d["HostID"] as? String, Self.validIdentifier(h),
+      let b = d["SystemBUID"] as? String, Self.validIdentifier(b),
       let a = d["DeviceCertificate"] as? Data, let c = d["HostCertificate"] as? Data,
       let k = d["HostPrivateKey"] as? Data,
       [a, c, k].allSatisfy({ (1...32768).contains($0.count) })

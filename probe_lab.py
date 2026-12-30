@@ -45,7 +45,7 @@ do{
         '-outform','DER','-out','dev.der','-extfile','ext')
     for n,m in [('AppleRoot','anchor'),('wwdr','anchor'),('AppleRootG3','other')]:
         pl.Path(n+'.cer').write_bytes(file(m+'.der'))
-    pair=dict(HostID=str(uuid.uuid4()),SystemBUID=str(uuid.uuid4()),DeviceCertificate=file('phone.crt'),
+    pair=dict(HostID="SAMPLE01-"+uuid.uuid4().hex[:18],SystemBUID="SAMPLE02-"+uuid.uuid4().hex[:19],DeviceCertificate=file('phone.crt'),
               HostCertificate=file('host.crt'),HostPrivateKey=file('host.key'))
     pl.Path("lab.plist").write_bytes(plistlib.dumps(pair))
     team='ABCDE12345';bundle='com.lgerkino.app.'+team;device='12345678-1234567890abcdef'
