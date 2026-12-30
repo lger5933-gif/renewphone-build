@@ -8,7 +8,7 @@ struct RenewPhone: App {
   var body: some Scene { WindowGroup { Panel() } }
 }
 
-private enum Choice { case probe, profile, proof }
+private enum Choice { case probe, profile, proof, localIPA }
 private func localFile(_ url: URL, max: Int) throws -> Data {
   guard url.startAccessingSecurityScopedResource() else { throw Stop.consent }
   defer { url.stopAccessingSecurityScopedResource() }
@@ -38,11 +38,12 @@ private struct Panel: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section("iPhone 17,1 · iOS 27.3 · 仅限已装 143") {
+        Section("开发测试 · 下载校验") {
           Text(text).font(.callout)
+          if busy { ProgressView("正在请求或核验，请保持页面打开") }
           Text("此开发版不安装、不续期、不登录。配对文件含敏感密钥，仅选择「我的 iPhone」里的本人文件。不得发送给任何人。").font(.footnote)
         }
-        Section("本机回环") {
+        Section("本机回环（旧 143 基线，暂不支持 147）") {
           Toggle("我已开启可信本机 VPN，授权本次只读查询", isOn: $ack)
           Button("选择本机配对文件并核对") {
             choice = .probe
@@ -51,6 +52,10 @@ private struct Panel: View {
         }
         Section("官方更新候选") {
           Button("核验并下载 147（约 40 MB）") { confirm = true }
+          Button("选择本地官方 147 IPA 并校验") {
+            choice = .localIPA
+            picker = true
+          }
           Text(source == nil ? "未暂存。仅向官方 GitHub 请求固定版本。" : "官方原包已在内存核验，未安装。")
         }
         Section("开发者密钥持有证明") {
@@ -65,9 +70,10 @@ private struct Panel: View {
           }.disabled(!ack || source == nil || fresh == nil)
           Button("清空内存中的候选资料", role: .destructive) { clear() }
         }
-      }.disabled(busy).navigationTitle("RenewPhone 2.7")
+      }.disabled(busy).navigationTitle("RenewPhone 2.8")
         .confirmationDialog("从 GitHub 获取官方发布清单和原始 IPA？", isPresented: $confirm) {
-          Button("只下载并校验") { run(nil, nil) }
+          Button("清单 + 原包校验下载") { run(nil, nil) }
+          Button("直接下载固定 SHA256 的官方原包") { run(nil, nil, direct: true) }
         }
         .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
           if case .success(let url) = result { run(choice, url) } else { clear() }
@@ -82,7 +88,7 @@ private struct Panel: View {
     ack = false
     text = "已暂停。没有安装或更新。"
   }
-  @MainActor private func run(_ kind: Choice?, _ url: URL?) {
+  @MainActor private func run(_ kind: Choice?, _ url: URL?, direct: Bool = false) {
     guard !busy else { return }
     let ticket = epoch
     let ipa = source
@@ -95,7 +101,9 @@ private struct Panel: View {
       defer { busy = false }
       do {
         if kind == nil {
-          let bytes = try await Release.fetch(confirmed: true)
+          let bytes: Data
+          if direct { bytes = try await Release.fetchPinnedAsset(confirmed: true) }
+          else { bytes = try await Release.fetch(confirmed: true) }
           guard epoch == ticket else { return }
           source = bytes
           fresh = nil
@@ -103,6 +111,18 @@ private struct Panel: View {
           return
         }
         guard let url = url, let dir = Bundle.main.resourceURL else { throw Stop.consent }
+        if kind == .localIPA {
+          let bytes = try await Task.detached {
+            let b = try localFile(url, max: Release.length)
+            try Release.validateDownloaded(b)
+            return b
+          }.value
+          guard epoch == ticket, phase == .active else { throw Stop.paused }
+          source = bytes
+          fresh = nil
+          text = "147 本地原包 SHA256 一致；未安装。"
+          return
+        }
         if kind == .profile {
           let b = try localFile(url, max: 1_048_576)
           _ = try AppleTrust(dir: dir).verified(b)
@@ -138,6 +158,8 @@ private struct Panel: View {
         guard ticket == epoch else { return }
         clear()
         switch error {
+        case let problem as DownloadProblem:
+          text = "下载或校验停止：" + problem.message
         case Stop.transport: text = "已暂停。请检查本机 VPN、设备解锁和服务 TLS。"
         case Stop.pairing: text = "已暂停。配对格式、设备证书或加密会话不匹配。"
         case Stop.source: text = "已暂停。官方来源请求或摘要核验失败。"

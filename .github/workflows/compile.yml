@@ -14,6 +14,10 @@ jobs:
           persist-credentials: false
       - name: Verify Xcode environment
         run: xcodebuild -version && xcodebuild -showsdks
+      - name: Exercise fixed-source download and hash rejection
+        run: |
+          swiftc -parse-as-library Core/Release.swift Smoke/ReleaseSmoke.swift -o "$RUNNER_TEMP/release-smoke"
+          "$RUNNER_TEMP/release-smoke"
       - name: Fetch and verify public dependencies
         run: bash prepare.sh
       - name: Build unsigned application
@@ -27,12 +31,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/renew-package/Payload"
           cp -R "$app" "$RUNNER_TEMP/renew-package/Payload/"
           cd "$RUNNER_TEMP/renew-package"
-          zip -qry "$RUNNER_TEMP/RenewPhone-2.7-UNSIGNED.ipa" Payload
-          shasum -a 256 "$RUNNER_TEMP/RenewPhone-2.7-UNSIGNED.ipa"
+          zip -qry "$RUNNER_TEMP/RenewPhone-2.8-UNSIGNED.ipa" Payload
+          shasum -a 256 "$RUNNER_TEMP/RenewPhone-2.8-UNSIGNED.ipa"
       - name: Upload unsigned test artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: RenewPhone-2.7-UNSIGNED-development-only
-          path: ${{ runner.temp }}/RenewPhone-2.7-UNSIGNED.ipa
+          name: RenewPhone-2.8-UNSIGNED-development-only
+          path: ${{ runner.temp }}/RenewPhone-2.8-UNSIGNED.ipa
           retention-days: 3
           if-no-files-found: error

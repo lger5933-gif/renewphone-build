@@ -4,6 +4,11 @@ import Foundation
   import FoundationNetworking
 #endif
 
+struct DownloadProblem: Error {
+  let stage: String
+  let reason: String
+  var message: String { "\(stage): \(reason)" }
+}
 enum Release {
   static let index = URL(
     string:
@@ -43,10 +48,25 @@ enum Release {
   }
   static func fetch(confirmed: Bool) async throws -> Data {
     try check(confirmed, .consent)
-    try manifest(try await PublicDownload.shared.read(false))
+    let listing = try await PublicDownload.shared.read(false)
+    do { try manifest(listing) }
+    catch { throw DownloadProblem(stage: "Manifest", reason: "SHA256 or contents mismatch") }
+    return try await fetchPinnedAsset(confirmed: true)
+  }
+  // Explicit alternative: trust the independently embedded release SHA256 and size,
+  // never a mutable mirror or unverified asset. No manifest request is made here.
+  static func fetchPinnedAsset(confirmed: Bool) async throws -> Data {
+    try check(confirmed, .consent)
     let bytes = try await PublicDownload.shared.read(true)
-    try validate(bytes)
+    try validateDownloaded(bytes)
     return bytes
+  }
+  static func validateDownloaded(_ bytes: Data) throws {
+    guard bytes.count == length else {
+      throw DownloadProblem(stage: "IPA", reason: "Length mismatch")
+    }
+    do { try validate(bytes) }
+    catch { throw DownloadProblem(stage: "IPA", reason: "SHA256 mismatch") }
   }
 }
 // One process-lifetime ephemeral session. Serial delegate queue, bounded body,
@@ -54,6 +74,8 @@ enum Release {
 private final class PublicDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private var data = Data(), asset = false, redirects = 0
   private var continuation: CheckedContinuation<Data, Error>?
+  private var failure: DownloadProblem?
+  private var stage: String { asset ? "IPA" : "Manifest" }
   static let shared = PublicDownload()
   private let queue: OperationQueue = {
     let q = OperationQueue()
@@ -68,8 +90,8 @@ private final class PublicDownload: NSObject, URLSessionDataDelegate, @unchecked
     cfg.httpCookieStorage = nil
     cfg.urlCredentialStorage = nil
     cfg.httpShouldSetCookies = false
-    cfg.timeoutIntervalForRequest = 15
-    cfg.timeoutIntervalForResource = 150
+    cfg.timeoutIntervalForRequest = 35
+    cfg.timeoutIntervalForResource = 240
     return URLSession(configuration: cfg, delegate: self, delegateQueue: queue)
   }()
   func read(_ asset: Bool) async throws -> Data {
@@ -82,6 +104,8 @@ private final class PublicDownload: NSObject, URLSessionDataDelegate, @unchecked
         continuation = c
         self.asset = asset
         redirects = 0
+        failure = nil
+        data = Data()
         session.dataTask(with: asset ? Release.ipa : Release.index).resume()
       }
     }
@@ -94,6 +118,7 @@ private final class PublicDownload: NSObject, URLSessionDataDelegate, @unchecked
     guard asset, redirects == 1, let u = request.url, Release.allows(u, asset: true),
       u != Release.ipa
     else {
+      failure = DownloadProblem(stage: stage, reason: "Unexpected redirect")
       completionHandler(nil)
       return
     }
@@ -104,9 +129,23 @@ private final class PublicDownload: NSObject, URLSessionDataDelegate, @unchecked
     _ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
-    guard let r = response as? HTTPURLResponse, r.statusCode == 200, let u = r.url,
-      Release.allows(u, asset: asset), r.expectedContentLength <= Int64(maxCount)
-    else {
+    guard let r = response as? HTTPURLResponse else {
+      failure = DownloadProblem(stage: stage, reason: "Non-HTTP response")
+      completionHandler(.cancel)
+      return
+    }
+    guard r.statusCode == 200 else {
+      if failure == nil { failure = DownloadProblem(stage: stage, reason: "HTTP \(r.statusCode)") }
+      completionHandler(.cancel)
+      return
+    }
+    guard let u = r.url, Release.allows(u, asset: asset) else {
+      failure = DownloadProblem(stage: stage, reason: "Unexpected response source")
+      completionHandler(.cancel)
+      return
+    }
+    guard r.expectedContentLength <= Int64(maxCount) else {
+      failure = DownloadProblem(stage: stage, reason: "Response too large")
       completionHandler(.cancel)
       return
     }
@@ -114,6 +153,7 @@ private final class PublicDownload: NSObject, URLSessionDataDelegate, @unchecked
   }
   func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive d: Data) {
     if data.count + d.count > maxCount {
+      failure = DownloadProblem(stage: stage, reason: "Body too large")
       dataTask.cancel()
       return
     }
@@ -124,8 +164,16 @@ private final class PublicDownload: NSObject, URLSessionDataDelegate, @unchecked
       continuation = nil
       data = Data()
     }
-    if error != nil || (task.response as? HTTPURLResponse)?.statusCode != 200 {
-      continuation?.resume(throwing: Stop.source)
+    if let failure = failure {
+      continuation?.resume(throwing: failure)
+    } else if let e = error as NSError? {
+      // Do not expose localizedDescription; it can contain a signed CDN URL.
+      let reason = e.domain == NSURLErrorDomain ? "Network error \(e.code)" : "Transport failed"
+      continuation?.resume(throwing: DownloadProblem(stage: stage, reason: reason))
+    } else if let response = task.response as? HTTPURLResponse, response.statusCode != 200 {
+      continuation?.resume(throwing: DownloadProblem(stage: stage, reason: "HTTP \(response.statusCode)"))
+    } else if task.response == nil {
+      continuation?.resume(throwing: DownloadProblem(stage: stage, reason: "No response"))
     } else {
       continuation?.resume(returning: data)
     }
