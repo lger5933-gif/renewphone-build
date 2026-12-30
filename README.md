@@ -1,10 +1,20 @@
-# RenewPhone 2.9 - development build
+# RenewPhone 2.9.2
 
-Independent experimental iPhone client for the owner's Lgerkino development workflow. This repository contains source and isolated compilation checks only. No account credentials, device pairing records, development certificates, personal backups or signed production artifacts are included.
+Continuation of the 2.9 iPhone client. Developer test build for an existing Lgerkino 2.7.147 installation. No Apple credentials, signing keys, device records or backups in this repository. The CI output is an unsigned application and cannot be installed directly.
 
-Current scope: an explicit, foreground profile-only addition for observed Lgerkino 2.7.147, using a user-selected Apple-signed newer profile and local pairing file. It previews the exact current identity, grants, devices, certificate consensus and profile inventory; after separate biometric authentication it rechecks everything over the pinned local TLS connection and may only add one profile with com.apple.misagent. No removals, certificate changes, IPA signing, application installation, network authentication or unattended renewal. Exact readback confirms the new profile is present and old profiles remain, not that iOS uses it or that the app launches after old expiry. Uncertain attempted writes latch and cannot be retried by this UI. Native connection and actual iOS addition are not yet verified: stop on any discrepancy. The CI artifact is unsigned and is for build verification, not a usable release. Do not replace Lgerkino or other production apps with it.
+## On the phone
 
-## Build verification
-Run the manually dispatched `Compile iOS development app` workflow. It uses a standard macOS hosted runner in this public repository, fetches hash-pinned public dependencies, and compiles without code signing. No Apple account credentials are required. The workflow has a 15-minute timeout and minimal repository permissions.
+Connect to Wi-Fi. In WireGuard enable the [standard local-only configuration](https://github.com/SideStore/SideStore/releases/download/0.3.1/SideStore.conf). Stop any other local responder first. Its keys are public, so the app requires an independently pinned paired TLS session. The listener is local to this device and stops when the app backgrounds. The existing local tunnel mode is still available.
 
-License: GPL-3.0; OpenSSL components retain their own license. See LICENSE and APACHE-2.0.txt.
+1. Test the route without a pairing file. This only checks a local TCP port.
+2. Select your existing local Lockdown pairing plist for a separate read-only check. Remote-only records are unsupported. Do not send private materials or save them to cloud storage.
+3. Use the existing authenticated SideInstaller developer portal to save a profile for the exact installed App ID on this phone. Decline any certificate changes. Return to RenewPhone, authorize the local check, select the new file, then reselect the pairing record for preview.
+4. Only after checking the dates and identity, authorize one profile addition with biometrics. The app rechecks device, identity, grants, certificate, device list, issue and expiry dates and full target profile inventory. An uncertain result locks further writes. No automatic retry. A successful readback does not establish which profile iOS uses. Confirm launch and data after the prior latest expiry.
+
+No certificate management, IPA signing, app installation, removal or app updates. The original pinned release download and local IPA verification remain checks only. Renewal on a physical phone is unverified.
+
+## Verification and licensing
+
+The manual workflow runs Swift tests, synthetic TLS and CMS transactions in isolated sockets, the pinned upstream WireGuard test against localhost, public download validation and an unsigned Xcode build. No real device or account access in CI.
+
+RenewPhone sources retain GPL-3.0. OpenSSL is under Apache-2.0. The combined app includes [PlayProxy](https://github.com/PlayLoader/PlayProxy/tree/d9ed1e40551d1aed6fcf96032707bd6e7b9735db) under AGPL-3.0, see its [license](https://github.com/PlayLoader/PlayProxy/blob/d9ed1e40551d1aed6fcf96032707bd6e7b9735db/LICENSE) and corresponding source. Retain all license and source obligations when distributing.

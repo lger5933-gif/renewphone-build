@@ -1,4 +1,5 @@
 import Darwin
+import PlayProxy
 import Combine
 import LocalAuthentication
 import SwiftUI
@@ -10,7 +11,7 @@ struct RenewPhone: App {
   var body: some Scene { WindowGroup { Panel() } }
 }
 
-private enum Choice { case profile, pairing }
+private enum Choice { case profile, pairing, inspect, ipa }
 
 // The document picker must grant a local file in an actual app Documents
 // directory. Refuse provider caches, iCloud, symlinks and unsupported paths.
@@ -80,6 +81,8 @@ private final class ForegroundInvalidation {
   deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
 }
 
+private struct ProbeFailure: Error { let stage: ProbeStage; let cause: Error }
+
 private struct Prepared {
   let cms: Data
   let pairing: Data
@@ -94,6 +97,12 @@ private struct Panel: View {
   @State private var picker = false
   @State private var busy = false
   @State private var vpn = false
+  @State private var wireGuard = true
+  @State private var tunnel = PlayProxy()
+  @State private var snapshot: Inventory?
+  @State private var routeChecked = false
+  @State private var packageStatus = "仅核对 147 原包，不安装。"
+
   @State private var confirming = false
   @State private var cms: Data?
   @State private var prepared: Prepared?
@@ -104,29 +113,30 @@ private struct Panel: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section("2.9 · 仅添加描述文件") {
-          Text(text).font(.callout)
-          if busy { ProgressView("正在核验，请保持前台") }
-          Text("仅支持此 iPhone 已安装的 Lgerkino 2.7.147。不能下载新描述文件、签 IPA、重装应用或自动续签。新描述文件只能来自本人已授权的 Apple 开发者门户。").font(.footnote)
+        Section {
+          Label("Lgerkino 2.7.147", systemImage: "film.stack").font(.headline)
+          Text(text).font(.callout).textSelection(.enabled)
+          if busy { ProgressView("核验中，请保持前台") }
           if unresolved {
-            Text("之前添加操作可能已经发送，结果尚未确认；写入已锁定。只能只读核对，不会重试。").foregroundStyle(.red)
+            Label("上次写入未确认，已锁定添加操作。只能只读核对。", systemImage: "lock.fill")
+              .foregroundStyle(.red)
           }
+        } footer: {
+          Text("仅添加 Apple 签发的描述文件。不会吊销证书、卸载或覆盖应用。")
         }
-        Section("1 · 本机文件与可信 VPN") {
-          Toggle("已开启本人可信的本机回环 VPN；授权本次查询", isOn: $vpn)
-          Button("选择本人新 .mobileprovision") {
-            choice = .profile
-            picker = true
-          }
-          Text(cms == nil ? "未选择文件" : "Apple CMS 已验证，尚未匹配当前设备。")
-          Button(unresolved ? "选择本机配对文件并只读核对" : "选择本机配对文件，预览添加方案") {
+        connectionSection
+        if let i = snapshot { inventorySection(i) }
+        Section("2 · 无需签名私钥") {
+          Text("在已登录的 SideInstaller → 工具 → 开发者门户 → App IDs，选择已安装的完整标识并保存描述文件到「我的 iPhone」。只保存文件，遇到撤销或重新签名提示请取消。").font(.footnote)
+          Button("选择新 .mobileprovision") { choice = .profile; picker = true }
+          if cms != nil { Label("Apple 签名已核验", systemImage: "checkmark.seal") }
+          Button(unresolved ? "选择配对文件，只读核对候选" : "选择配对文件并预览续期") {
             choice = .pairing
             picker = true
           }.disabled(!vpn || cms == nil)
-          Text("配对文件含敏感密钥。仅从「我的 iPhone」内的真实本地 Documents 文件夹选择本人文件，不要发送给任何人、不要选云盘。切到后台会清除暂存。").font(.footnote)
         }
         if let p = prepared {
-          Section("2 · 请核对并明确授权") {
+          Section("3 · 请核对并明确授权") {
             Text("已装版本 147；证书、设备、完整签名权限和新旧描述文件均匹配。")
             LabeledContent("现有文件数", value: "\(p.plan.before.records.count)")
             LabeledContent("现有文件最晚到期", value: p.plan.previousLatest.formatted(date: .abbreviated, time: .shortened))
@@ -137,10 +147,16 @@ private struct Panel: View {
               .disabled(unresolved || !vpn)
           }
         }
-        Button("清除内存中的暂存", role: .destructive) { clear() }
+        Section("官方原包核对") {
+          Text(packageStatus).font(.footnote)
+          Button("下载并校验 147 原包") { verifyPackage(nil) }
+          Button("校验本地 IPA") { choice = .ipa; picker = true }
+        }
+        Button("关闭回环并清除暂存", role: .destructive) { clear() }
       }
       .disabled(busy)
-      .navigationTitle("RenewPhone 2.9")
+      .navigationTitle("RenewPhone 2.9.2")
+      .navigationBarTitleDisplayMode(.inline)
       .confirmationDialog("确认仅向本机添加已预览的描述文件？", isPresented: $confirming, titleVisibility: .visible) {
         Button("确认添加并进行生物识别") { add() }
         Button("取消", role: .cancel) { }
@@ -164,6 +180,12 @@ private struct Panel: View {
   }
 
   @MainActor private func clear() {
+    let previous = tunnel
+    tunnel = PlayProxy()
+    Task { await previous.stopLoopback() }
+    snapshot = nil
+    packageStatus = "仅核对 147 原包，不安装。"
+    routeChecked = false
     let mayHaveSent = permit?.hasBegun ?? false
     permit?.invalidate()
     auth?.invalidate()
@@ -179,8 +201,105 @@ private struct Panel: View {
     }
   }
 
+  private var connectionSection: some View {
+    Section("1 · 连接这台 iPhone") {
+      Picker("本机隧道", selection: $wireGuard) {
+        Text("WireGuard").tag(true)
+        Text("已有回环 VPN").tag(false)
+      }.pickerStyle(.segmented).onChange(of: wireGuard) { _, _ in clear() }
+      if wireGuard {
+        Text("连接 Wi-Fi，在 WireGuard 开启 RenewPhone 或 SideStore 本机配置，再返回这里。请关闭其他回环服务。")
+          .font(.footnote)
+        Link("获取标准 WireGuard 回环配置", destination: URL(string: "https://github.com/SideStore/SideStore/releases/download/0.3.1/SideStore.conf")!)
+      }
+      Button { testConnection() } label: {
+        Label(routeChecked ? "重新检测本机端口" : "检测本机连接", systemImage: "network")
+      }
+      if routeChecked {
+        Label("上次检测端口可达，配对需另行核验", systemImage: "checkmark.circle").font(.footnote)
+      }
+      Toggle("授权用本人配对文件查询这台 iPhone", isOn: $vpn)
+        .onChange(of: vpn) { _, enabled in
+          if !enabled { prepared = nil; snapshot = nil; confirming = false }
+        }
+      Button("选择配对文件，只读检查") { choice = .inspect; picker = true }.disabled(!vpn)
+      Text("选择「我的 iPhone」内已有的 iLoader 配对文件，需含 Lockdown 记录。不要上传、发送或选用网盘文件。").font(.footnote)
+    }
+  }
+
+  private func inventorySection(_ i: Inventory) -> some View {
+    Section("只读检查结果") {
+      Label("配对 TLS 和两次设备读取通过", systemImage: "checkmark.shield").foregroundStyle(.green)
+      LabeledContent("安装版本", value: "2.7." + i.who.build)
+      Text(i.who.bundle).font(.caption.monospaced()).textSelection(.enabled)
+      LabeledContent("描述文件", value: String(i.records.count))
+      LabeledContent("当前有效且授权匹配", value: String(i.records.filter { $0.coversInstalled && $0.end > Date() }.count))
+      if let end = i.records.map(\.end).max() {
+        LabeledContent("清单最晚到期", value: end.formatted(date: .abbreviated, time: .shortened))
+      }
+      Text("仅为上次读取结果，系统实际采用的文件未知。").font(.footnote)
+    }
+  }
+
+  @MainActor private func startRoute(_ ticket: UUID) async throws {
+    guard ticket == epoch, phase == .active else { throw Stop.paused }
+    if wireGuard {
+      await PlayProxyLogger.shared.setCallback { _, _ in }
+      guard ticket == epoch else { throw Stop.paused }
+      try await tunnel.startLoopback()
+    }
+    guard ticket == epoch, phase == .active else { throw Stop.paused }
+    guard rd_interface() != 0 else { throw Stop.noInterface }
+  }
+
+  @MainActor private func testConnection() {
+    guard !busy else { return }
+    let ticket = epoch
+    routeChecked = false
+    prepared = nil
+    snapshot = nil
+    busy = true
+    text = "正在检测本机回环，不发送配对资料。"
+    Task {
+      defer { busy = false }
+      do {
+        try await startRoute(ticket)
+        try await Task.detached { try Probe.testRoute() }.value
+        guard ticket == epoch else { return }
+        routeChecked = true
+        text = "本机端口可达。请选择配对文件，只读检查应用和描述文件。"
+      } catch {
+        if ticket == epoch { show(error) }
+      }
+    }
+  }
+
+  @MainActor private func verifyPackage(_ url: URL?) {
+    guard !busy else { return }
+    let ticket = epoch
+    busy = true
+    prepared = nil
+    packageStatus = "校验中…"
+    Task {
+      defer { busy = false }
+      do {
+        try await Task.detached {
+          if let url {
+            try Release.validateDownloaded(localFile(url, max: Release.length))
+          } else {
+            _ = try await Release.fetch(confirmed: true)
+          }
+        }.value
+        if ticket == epoch { packageStatus = "官方 147 原包大小、SHA-256 均一致，未安装。" }
+      } catch {
+        if ticket == epoch { packageStatus = (error as? DownloadProblem)?.message ?? "读取或校验失败，请检查本地原包。" }
+      }
+    }
+  }
+
   @MainActor private func select(_ kind: Choice, _ url: URL) {
     guard !busy, phase == .active else { return }
+    if kind == .ipa { verifyPackage(url); return }
     prepared = nil
     let ticket = epoch
     let approved = vpn
@@ -205,8 +324,24 @@ private struct Panel: View {
           text = "Apple CMS 已验证。选择本机配对文件以核对设备和候选。"
           return
         }
-        guard approved, let bytes = prior else { throw Stop.consent }
+        guard approved else { throw Stop.consent }
+        snapshot = nil
         let pairing = try await Task.detached { try localFile(url, max: 262144) }.value
+        try await startRoute(ticket)
+        if kind == .inspect {
+          let info = try await Task.detached {
+            var last = ProbeStage.file
+            do {
+              return try Probe.read(pairing: pairing, trust: trust) { last = $0 }
+            } catch { throw ProbeFailure(stage: last, cause: error) }
+          }.value
+          guard ticket == epoch, phase == .active else { throw Stop.paused }
+          snapshot = info.inventory
+          routeChecked = true
+          text = "已完成只读检查。没有发送添加请求。"
+          return
+        }
+        guard let bytes = prior else { throw Stop.consent }
         if observeOnly {
           let present = try await Task.detached {
             try Probe.candidatePresent(pairing: pairing, cms: bytes, trust: trust)
@@ -221,13 +356,14 @@ private struct Panel: View {
             try Probe.prepareRenewal(pairing: pairing, cms: bytes, trust: trust)
           }.value
           guard ticket == epoch, phase == .active else { throw Stop.paused }
+          snapshot = plan.before
           prepared = Prepared(cms: bytes, pairing: pairing, plan: plan)
           text = "预览通过。未发送任何添加请求；请查看详细有效期，另行授权。"
         }
       } catch {
         guard ticket == epoch else { return }
-        clear()
-        if !unresolved { show(error) }
+        prepared = nil
+        show(error)
       }
     }
   }
@@ -272,6 +408,7 @@ private struct Panel: View {
           try Probe.addRenewal(pairing: p.pairing, cms: p.cms, trust: trust, plan: p.plan, permit: g)
         }.value
         unresolved = false
+        snapshot = nil
         text = "新描述文件已添加并回读一致，原有文件均保留且已装身份未变。实际采用和到期日仍未知；请在旧文件最晚到期后验证能否启动。"
       } catch {
         if gate?.hasBegun == true {
@@ -287,10 +424,31 @@ private struct Panel: View {
   }
 
   @MainActor private func show(_ error: Error) {
+    if let failure = error as? ProbeFailure {
+      show(failure.cause)
+      text = failure.stage.rawValue + "未通过。" + text
+      return
+    }
     switch error {
-    case Stop.transport, Stop.pairing:
-      text = "停止。可信本机 VPN / 配对 TLS / 设备服务未通过；没有发送添加请求。"
-    case Stop.inventory, Stop.identity, Stop.permission, Stop.expired, Stop.readback:
+    case is PlayProxyError:
+      text = "无法启动本机回环。请关闭其他使用 51820 端口的回环服务。"
+    case Stop.noInterface:
+      text = "没有找到唯一的本机隧道。请检查 WireGuard 本机配置和 VPN 开关。"
+    case Stop.pairing:
+      text = "请确认使用本机有效的 Lockdown 配对记录。仅远程配对的文件不适用。"
+    case Stop.transport:
+      text = "设备服务未响应或拒绝请求。请解锁手机，确认 Wi-Fi 与隧道已连接并允许本地网络访问。"
+    case Stop.duplicate, Stop.oldProfile:
+      text = "已存在该描述文件或有效期没有延长。请从原 App ID 获取更新的文件。"
+    case Stop.incompatible:
+      text = "新旧证书、权限范围或设备列表不一致。请保留原证书，不要重新签名。"
+    case Stop.noActive:
+      text = "未找到仍有效且完整覆盖当前权限的旧描述文件。已停止。"
+    case Stop.consent:
+      text = "未获得本地文件或本人授权。请选「我的 iPhone」中本地 App 文件夹内的文件。"
+    case Stop.identity:
+      text = "设备、系统或已装应用不符合 147 基线。请保留原应用，不要卸载或重装。"
+    case Stop.inventory, Stop.permission, Stop.expired, Stop.readback:
       text = "停止。候选需与已装 147 的完整权限、证书、设备、现有文件严格一致并具有更新期限。未发送添加请求。"
     case Stop.untrusted:
       text = "停止。Apple CMS 或开发者证书链未通过。未发送添加请求。"

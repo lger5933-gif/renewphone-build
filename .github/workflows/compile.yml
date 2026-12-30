@@ -23,19 +23,6 @@ jobs:
           persist-credentials: false
       - name: Verify Xcode environment
         run: xcodebuild -version && xcodebuild -showsdks
-      - name: Exercise fixed-source download and hash rejection
-        run: |
-          swiftc -parse-as-library Core/Release.swift Smoke/ReleaseSmoke.swift -o "$RUNNER_TEMP/release-smoke"
-          "$RUNNER_TEMP/release-smoke"
-      - name: Exercise offline profile-only policy and single-use transaction gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          ssl="$(brew --prefix openssl@3)"
-          test -f "$ssl/include/openssl/ssl.h"
-          swift test -Xcc -DRENEWPHONE_HOST_OPENSSL=1 -Xcc "-I$ssl/include" -Xlinker "-L$ssl/lib"
-      - name: Test public loopback responder on localhost
-        run: bash Smoke/loopback.sh
       - name: Fetch and verify public dependencies
         run: bash prepare.sh
       - name: Build unsigned application
@@ -58,3 +45,23 @@ jobs:
           path: ${{ runner.temp }}/RenewPhone-2.9.2-UNSIGNED.ipa
           retention-days: 3
           if-no-files-found: error
+  mac-checks:
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise fixed-source download and hash rejection
+        run: |
+          swiftc -parse-as-library Core/Release.swift Smoke/ReleaseSmoke.swift -o "$RUNNER_TEMP/release-smoke"
+          "$RUNNER_TEMP/release-smoke"
+      - name: Exercise offline profile-only policy and single-use transaction gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssl="$(brew --prefix openssl@3)"
+          test -f "$ssl/include/openssl/ssl.h"
+          swift test -Xcc -DRENEWPHONE_HOST_OPENSSL=1 -Xcc "-I$ssl/include" -Xlinker "-L$ssl/lib"
+      - name: Test public loopback responder on localhost
+        run: bash Smoke/loopback.sh
