@@ -161,7 +161,7 @@ private struct Panel: View {
         Button("关闭回环并清除暂存", role: .destructive) { clear() }
       }
       .disabled(busy)
-      .navigationTitle("RenewPhone 2.9.2 · 296")
+      .navigationTitle("RenewPhone 2.9.2 · 297")
       .navigationBarTitleDisplayMode(.inline)
       .confirmationDialog("确认仅向本机添加已预览的描述文件？", isPresented: $confirming, titleVisibility: .visible) {
         Button("确认添加并进行生物识别") { add() }
@@ -216,7 +216,7 @@ private struct Panel: View {
     Section("1 · 连接这台 iPhone") {
       Picker("本机隧道", selection: $wireGuard) {
         Text("WireGuard").tag(true)
-        Text("已有回环 VPN").tag(false)
+        Text("外部回环 VPN").tag(false)
       }.pickerStyle(.segmented).onChange(of: wireGuard) { _, _ in clear() }
       if wireGuard {
         Text("连接 Wi-Fi，在 WireGuard 开启 RenewPhone 或 SideStore 本机配置，再返回这里。请关闭其他回环服务。")
@@ -285,7 +285,27 @@ private struct Panel: View {
       defer { busy = false }
       do {
         try await startRoute(ticket)
-        try await Task.detached { try Probe.testRoute() }.value
+        var code = await Task.detached { rd_probe_port() }.value
+        guard ticket == epoch, phase == .active else { throw Stop.paused }
+        if code != 0 {
+          text = "隧道接口已找到，等待本机端口就绪，1 秒后重试。"
+          try await Task.sleep(nanoseconds: 1_000_000_000)
+          guard ticket == epoch, phase == .active else { throw Stop.paused }
+          code = await Task.detached { rd_probe_port() }.value
+        }
+        guard ticket == epoch, phase == .active else { throw Stop.paused }
+        if code != 0 {
+          let reason: String
+          switch code {
+          case ECONNREFUSED: reason = "设备拒绝连接"
+          case ETIMEDOUT: reason = "连接超时"
+          case ENETUNREACH, EHOSTUNREACH: reason = "路由不可达"
+          case EACCES, EPERM: reason = "系统禁止访问，请检查本地网络权限"
+          default: reason = "连接失败"
+          }
+          text = "本机 10.7.0.1:62078 两次检测失败。"+reason+"（错误码 "+String(code)+"）。请在 WireGuard 中确认已开启本机回环配置。"
+          return
+        }
         guard ticket == epoch else { return }
         routeChecked = true
         text = "本机端口可达。请选择配对文件，只读检查应用和描述文件。"

@@ -36,13 +36,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/renew-package/Payload"
           cp -R "$app" "$RUNNER_TEMP/renew-package/Payload/"
           cd "$RUNNER_TEMP/renew-package"
-          zip -qry "$RUNNER_TEMP/RenewPhone-2.9.2-b294-UNSIGNED.ipa" Payload
-          shasum -a 256 "$RUNNER_TEMP/RenewPhone-2.9.2-b294-UNSIGNED.ipa"
+          zip -qry "$RUNNER_TEMP/RenewPhone-2.9.2-b297-UNSIGNED.ipa" Payload
+          shasum -a 256 "$RUNNER_TEMP/RenewPhone-2.9.2-b297-UNSIGNED.ipa"
       - name: Upload unsigned test artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: RenewPhone-2.9.2-b294-UNSIGNED-development-only
-          path: ${{ runner.temp }}/RenewPhone-2.9.2-b294-UNSIGNED.ipa
+          name: RenewPhone-2.9.2-b297-UNSIGNED-development-only
+          path: ${{ runner.temp }}/RenewPhone-2.9.2-b297-UNSIGNED.ipa
           retention-days: 3
           if-no-files-found: error
   mac-checks:

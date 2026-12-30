@@ -47,7 +47,7 @@ rd_link *rd_open(uint16_t port){
 #if defined(__APPLE__) && defined(IP_BOUND_IF)
     if(!port)return NULL;
     unsigned index=rd_interface();
-    if(!index)return NULL;
+    if(!index){errno=ENETUNREACH;return NULL;}
     rd_link *s=calloc(1,sizeof(*s));if(!s)return NULL;
     s->fd=socket(AF_INET,SOCK_STREAM,0);s->limit=now()+45;
     int yes=1,err=0; socklen_t len=sizeof(err);
@@ -60,15 +60,29 @@ rd_link *rd_open(uint16_t port){
         setsockopt(s->fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv))||
         fcntl(s->fd,F_SETFL,O_NONBLOCK)<0)goto fail;
     struct pollfd p={.fd=s->fd,.events=POLLOUT};
-    if(connect(s->fd,(struct sockaddr*)&dst,sizeof(dst))<0 &&
-       (errno!=EINPROGRESS ||poll(&p,1,5000)!=1 ||
-        getsockopt(s->fd,SOL_SOCKET,SO_ERROR,&err,&len)||err))goto fail;
+    if(connect(s->fd,(struct sockaddr*)&dst,sizeof(dst))<0){
+        if(errno!=EINPROGRESS)goto fail;
+        int ready=poll(&p,1,5000);
+        if(ready==0){errno=ETIMEDOUT;goto fail;}
+        if(ready<0||getsockopt(s->fd,SOL_SOCKET,SO_ERROR,&err,&len))goto fail;
+        if(err){errno=err;goto fail;}
+    }
     if(fcntl(s->fd,F_SETFL,0)<0)goto fail;
     return s;
-fail:
+fail: {
+    int saved=errno;
     rd_close(s);
+    errno=saved;
+}
 #endif
     return NULL;
+}
+int rd_probe_port(void){
+    errno=0;
+    rd_link *link=rd_open(62078);
+    if(!link)return errno ? errno : EIO;
+    rd_close(link);
+    return 0;
 }
 // Explicit pairing trust: require the exact paired device leaf. OpenSSL itself
 // still verifies possession during the TLS handshake. Never accept a new cert.
