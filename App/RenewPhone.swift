@@ -103,6 +103,8 @@ private struct Panel: View {
   @State private var vpn = false
   @State private var wireGuard = true
   @State private var tunnel = PlayProxy()
+  @State private var loopbackStarted = false
+  @State private var cleanup: Task<Void, Never>?
   @State private var snapshot: Inventory?
   @State private var routeChecked = false
   @State private var packageStatus = "仅核对 147 原包，不安装。"
@@ -159,7 +161,7 @@ private struct Panel: View {
         Button("关闭回环并清除暂存", role: .destructive) { clear() }
       }
       .disabled(busy)
-      .navigationTitle("RenewPhone 2.9.2 · 295")
+      .navigationTitle("RenewPhone 2.9.2 · 296")
       .navigationBarTitleDisplayMode(.inline)
       .confirmationDialog("确认仅向本机添加已预览的描述文件？", isPresented: $confirming, titleVisibility: .visible) {
         Button("确认添加并进行生物识别") { add() }
@@ -186,7 +188,12 @@ private struct Panel: View {
   @MainActor private func clear() {
     let previous = tunnel
     tunnel = PlayProxy()
-    Task { await previous.stopLoopback() }
+    loopbackStarted = false
+    let pending = cleanup
+    cleanup = Task { @MainActor in
+      await pending?.value
+      await previous.stopLoopback()
+    }
     snapshot = nil
     packageStatus = "仅核对 147 原包，不安装。"
     routeChecked = false
@@ -248,12 +255,21 @@ private struct Panel: View {
 
   @MainActor private func startRoute(_ ticket: UUID) async throws {
     guard ticket == epoch, phase == .active else { throw Stop.paused }
-    if wireGuard {
+    await cleanup?.value
+    guard ticket == epoch, phase == .active else { throw Stop.paused }
+    if wireGuard && !loopbackStarted {
       await PlayProxyLogger.shared.setCallback { _, _ in }
       guard ticket == epoch else { throw Stop.paused }
       try await tunnel.startLoopback()
+      guard ticket == epoch else { throw Stop.paused }
+      loopbackStarted = true
     }
     guard ticket == epoch, phase == .active else { throw Stop.paused }
+    for _ in 0..<40 {
+      if rd_interface() != 0 { return }
+      try await Task.sleep(nanoseconds: 100_000_000)
+      guard ticket == epoch, phase == .active else { throw Stop.paused }
+    }
     guard rd_interface() != 0 else { throw Stop.noInterface }
   }
 
