@@ -28,7 +28,10 @@ private struct Panel: View {
   @Environment(\.scenePhase) var phase
   @State private var text = "自动续签已暂停。没有读取设备。"
   @State private var choice = Choice.probe
-  @State private var picker = false, busy = false, confirm = false, ack = false
+  @State private var picker = false
+  @State private var busy = false
+  @State private var confirm = false
+  @State private var ack = false
   @State private var source: Data?
   @State private var fresh: Data?
   @State private var epoch = UUID()
