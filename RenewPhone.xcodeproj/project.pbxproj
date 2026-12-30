@@ -1,0 +1,279 @@
+// !$*UTF8*$!
+{
+archiveVersion = 1;
+classes = {
+};
+objectVersion = 56;
+objects = {
+D02700000000000000000000 = {
+isa = "PBXFileReference";
+path = "App/RenewPhone.swift";
+lastKnownFileType = "sourcecode.swift";
+sourceTree = "<group>";
+};
+D02700000000000000000001 = {
+isa = "PBXFileReference";
+path = "Core/Policy.swift";
+lastKnownFileType = "sourcecode.swift";
+sourceTree = "<group>";
+};
+D02700000000000000000002 = {
+isa = "PBXFileReference";
+path = "Core/Probe.swift";
+lastKnownFileType = "sourcecode.swift";
+sourceTree = "<group>";
+};
+D02700000000000000000003 = {
+isa = "PBXFileReference";
+path = "Core/Release.swift";
+lastKnownFileType = "sourcecode.swift";
+sourceTree = "<group>";
+};
+D02700000000000000000004 = {
+isa = "PBXFileReference";
+path = "Native/Loop.c";
+lastKnownFileType = "sourcecode.c.c";
+sourceTree = "<group>";
+};
+D02700000000000000000005 = {
+isa = "PBXFileReference";
+path = "Native/Trust.c";
+lastKnownFileType = "sourcecode.c.c";
+sourceTree = "<group>";
+};
+D02700000000000000000006 = {
+isa = "PBXFileReference";
+path = "Native/Private.h";
+lastKnownFileType = "sourcecode.c.h";
+sourceTree = "<group>";
+};
+D02700000000000000000007 = {
+isa = "PBXFileReference";
+path = "Native/include/Guard.h";
+lastKnownFileType = "sourcecode.c.h";
+sourceTree = "<group>";
+};
+D02700000000000000000008 = {
+isa = "PBXFileReference";
+path = "Vendor/AppleRoot.cer";
+lastKnownFileType = "file";
+sourceTree = "<group>";
+};
+D02700000000000000000009 = {
+isa = "PBXFileReference";
+path = "Vendor/AppleRootG3.cer";
+lastKnownFileType = "file";
+sourceTree = "<group>";
+};
+D0270000000000000000000A = {
+isa = "PBXFileReference";
+path = "Vendor/wwdr.cer";
+lastKnownFileType = "file";
+sourceTree = "<group>";
+};
+D0270000000000000000000B = {
+isa = "PBXFileReference";
+path = "Vendor/OpenSSL.xcframework";
+lastKnownFileType = "wrapper.xcframework";
+sourceTree = "<group>";
+};
+D0270000000000000000000C = {
+isa = "PBXFileReference";
+explicitFileType = "wrapper.application";
+path = "RenewPhone.app";
+sourceTree = "BUILT_PRODUCTS_DIR";
+};
+D0270000000000000000000D = {
+isa = "PBXGroup";
+children = ("D0270000000000000000000C");
+name = "Products";
+sourceTree = "<group>";
+};
+D0270000000000000000000E = {
+isa = "PBXGroup";
+children = ("D02700000000000000000000","D02700000000000000000001","D02700000000000000000002","D02700000000000000000003","D02700000000000000000004","D02700000000000000000005","D02700000000000000000006","D02700000000000000000007","D02700000000000000000008","D02700000000000000000009","D0270000000000000000000A","D0270000000000000000000B","D0270000000000000000000D");
+sourceTree = "<group>";
+};
+D0270000000000000000000F = {
+isa = "PBXBuildFile";
+fileRef = "D02700000000000000000000";
+};
+D02700000000000000000010 = {
+isa = "PBXBuildFile";
+fileRef = "D02700000000000000000001";
+};
+D02700000000000000000011 = {
+isa = "PBXBuildFile";
+fileRef = "D02700000000000000000002";
+};
+D02700000000000000000012 = {
+isa = "PBXBuildFile";
+fileRef = "D02700000000000000000003";
+};
+D02700000000000000000013 = {
+isa = "PBXBuildFile";
+fileRef = "D02700000000000000000004";
+};
+D02700000000000000000014 = {
+isa = "PBXBuildFile";
+fileRef = "D02700000000000000000005";
+};
+D02700000000000000000015 = {
+isa = "PBXSourcesBuildPhase";
+buildActionMask = 2147483647;
+files = ("D0270000000000000000000F","D02700000000000000000010","D02700000000000000000011","D02700000000000000000012","D02700000000000000000013","D02700000000000000000014");
+runOnlyForDeploymentPostprocessing = 0;
+};
+D02700000000000000000016 = {
+isa = "PBXBuildFile";
+fileRef = "D0270000000000000000000B";
+};
+D02700000000000000000017 = {
+isa = "PBXFrameworksBuildPhase";
+buildActionMask = 2147483647;
+files = ("D02700000000000000000016");
+runOnlyForDeploymentPostprocessing = 0;
+};
+D02700000000000000000018 = {
+isa = "PBXBuildFile";
+fileRef = "D02700000000000000000008";
+};
+D02700000000000000000019 = {
+isa = "PBXBuildFile";
+fileRef = "D02700000000000000000009";
+};
+D0270000000000000000001A = {
+isa = "PBXBuildFile";
+fileRef = "D0270000000000000000000A";
+};
+D0270000000000000000001B = {
+isa = "PBXResourcesBuildPhase";
+buildActionMask = 2147483647;
+files = ("D02700000000000000000018","D02700000000000000000019","D0270000000000000000001A");
+runOnlyForDeploymentPostprocessing = 0;
+};
+D0270000000000000000001C = {
+isa = "PBXBuildFile";
+fileRef = "D0270000000000000000000B";
+settings = {
+ATTRIBUTES = ("CodeSignOnCopy","RemoveHeadersOnCopy");
+};
+};
+D0270000000000000000001D = {
+isa = "PBXCopyFilesBuildPhase";
+buildActionMask = 2147483647;
+files = ("D0270000000000000000001C");
+runOnlyForDeploymentPostprocessing = 0;
+name = "Embed Frameworks";
+dstPath = "";
+dstSubfolderSpec = 10;
+};
+D0270000000000000000001E = {
+isa = "XCBuildConfiguration";
+buildSettings = {
+CODE_SIGN_STYLE = "Manual";
+GENERATE_INFOPLIST_FILE = "YES";
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Read paired local iPhone over your existing VPN only.";
+INFOPLIST_KEY_NSFaceIDUsageDescription = "Authorize a local proof of signing key possession.";
+INFOPLIST_KEY_UILaunchScreen_Generation = "YES";
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = "YES";
+PRODUCT_BUNDLE_IDENTIFIER = "org.example.renewphone.local27";
+TARGETED_DEVICE_FAMILY = "1";
+CURRENT_PROJECT_VERSION = "27";
+MARKETING_VERSION = "2.7";
+PRODUCT_NAME = "RenewPhone";
+LD_RUNPATH_SEARCH_PATHS = ("$(inherited)","@executable_path/Frameworks");
+HEADER_SEARCH_PATHS = ("$(inherited)","$(SRCROOT)/Native/include");
+SWIFT_OBJC_BRIDGING_HEADER = "Native/include/Guard.h";
+SWIFT_VERSION = "5.0";
+SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+};
+name = "Debug";
+};
+D0270000000000000000001F = {
+isa = "XCBuildConfiguration";
+buildSettings = {
+CODE_SIGN_STYLE = "Manual";
+GENERATE_INFOPLIST_FILE = "YES";
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Read paired local iPhone over your existing VPN only.";
+INFOPLIST_KEY_NSFaceIDUsageDescription = "Authorize a local proof of signing key possession.";
+INFOPLIST_KEY_UILaunchScreen_Generation = "YES";
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = "YES";
+PRODUCT_BUNDLE_IDENTIFIER = "org.example.renewphone.local27";
+TARGETED_DEVICE_FAMILY = "1";
+CURRENT_PROJECT_VERSION = "27";
+MARKETING_VERSION = "2.7";
+PRODUCT_NAME = "RenewPhone";
+LD_RUNPATH_SEARCH_PATHS = ("$(inherited)","@executable_path/Frameworks");
+HEADER_SEARCH_PATHS = ("$(inherited)","$(SRCROOT)/Native/include");
+SWIFT_OBJC_BRIDGING_HEADER = "Native/include/Guard.h";
+SWIFT_VERSION = "5.0";
+SWIFT_OPTIMIZATION_LEVEL = "-O";
+};
+name = "Release";
+};
+D02700000000000000000020 = {
+isa = "XCConfigurationList";
+buildConfigurations = ("D0270000000000000000001E","D0270000000000000000001F");
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = "Release";
+};
+D02700000000000000000021 = {
+isa = "PBXNativeTarget";
+buildConfigurationList = "D02700000000000000000020";
+buildPhases = ("D02700000000000000000015","D02700000000000000000017","D0270000000000000000001B","D0270000000000000000001D");
+buildRules = ();
+dependencies = ();
+name = "RenewPhone";
+productName = "RenewPhone";
+productReference = "D0270000000000000000000C";
+productType = "com.apple.product-type.application";
+};
+D02700000000000000000022 = {
+isa = "XCBuildConfiguration";
+buildSettings = {
+CLANG_ENABLE_MODULES = "YES";
+CLANG_ENABLE_OBJC_ARC = "YES";
+SDKROOT = "iphoneos";
+IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+GCC_C_LANGUAGE_STANDARD = "gnu17";
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+};
+name = "Debug";
+};
+D02700000000000000000023 = {
+isa = "XCBuildConfiguration";
+buildSettings = {
+CLANG_ENABLE_MODULES = "YES";
+CLANG_ENABLE_OBJC_ARC = "YES";
+SDKROOT = "iphoneos";
+IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+GCC_C_LANGUAGE_STANDARD = "gnu17";
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+SWIFT_OPTIMIZATION_LEVEL = "-O";
+};
+name = "Release";
+};
+D02700000000000000000024 = {
+isa = "XCConfigurationList";
+buildConfigurations = ("D02700000000000000000022","D02700000000000000000023");
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = "Release";
+};
+D02700000000000000000025 = {
+isa = "PBXProject";
+buildConfigurationList = "D02700000000000000000024";
+compatibilityVersion = "Xcode 14.0";
+developmentRegion = "en";
+hasScannedForEncodings = 0;
+knownRegions = ("en","Base");
+mainGroup = "D0270000000000000000000E";
+productRefGroup = "D0270000000000000000000D";
+projectDirPath = "";
+projectRoot = "";
+targets = ("D02700000000000000000021");
+};
+};
+rootObject = "D02700000000000000000025";
+}

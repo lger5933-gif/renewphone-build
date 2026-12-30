@@ -1,0 +1,11 @@
+Vendor/
+.bootstrap.*
+.build/
+DerivedData/
+*.ipa
+*.p12
+*.mobileprovision
+*.pem
+*.key
+*.plist.user
+.DS_Store

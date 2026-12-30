@@ -1,0 +1,38 @@
+name: Compile iOS development app
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify Xcode environment
+        run: xcodebuild -version && xcodebuild -showsdks
+      - name: Fetch and verify public dependencies
+        run: bash prepare.sh
+      - name: Build unsigned application
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project RenewPhone.xcodeproj -target RenewPhone -configuration Debug -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO SYMROOT="$RUNNER_TEMP/renew-build" OBJROOT="$RUNNER_TEMP/renew-obj" build
+          app="$RUNNER_TEMP/renew-build/Debug-iphoneos/RenewPhone.app"
+          test -d "$app" && test -f "$app/Info.plist" && test -f "$app/RenewPhone"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          mkdir -p "$RUNNER_TEMP/renew-package/Payload"
+          cp -R "$app" "$RUNNER_TEMP/renew-package/Payload/"
+          cd "$RUNNER_TEMP/renew-package"
+          zip -qry "$RUNNER_TEMP/RenewPhone-2.7-UNSIGNED.ipa" Payload
+          shasum -a 256 "$RUNNER_TEMP/RenewPhone-2.7-UNSIGNED.ipa"
+      - name: Upload unsigned test artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: RenewPhone-2.7-UNSIGNED-development-only
+          path: ${{ runner.temp }}/RenewPhone-2.7-UNSIGNED.ipa
+          retention-days: 3
+          if-no-files-found: error
