@@ -161,7 +161,7 @@ private struct Panel: View {
         Button("关闭回环并清除暂存", role: .destructive) { clear() }
       }
       .disabled(busy)
-      .navigationTitle("RenewPhone 2.9.2 · 297")
+      .navigationTitle("RenewPhone 2.9.2 · 298")
       .navigationBarTitleDisplayMode(.inline)
       .confirmationDialog("确认仅向本机添加已预览的描述文件？", isPresented: $confirming, titleVisibility: .visible) {
         Button("确认添加并进行生物识别") { add() }
@@ -477,6 +477,18 @@ private struct Panel: View {
       text = "没有找到唯一的本机隧道。请检查 WireGuard 本机配置和 VPN 开关。"
     case Stop.pairing:
       text = "请确认使用本机有效的 Lockdown 配对记录。仅远程配对的文件不适用。"
+    case SessionIssue.timeout:
+      text = "端口已连接，等待配对回复超时。请保持前台，确认没有其他回环服务占用。"
+    case SessionIssue.disconnected:
+      text = "设备在返回配对结果前断开连接。请保持解锁，稍后再试。"
+    case SessionIssue.rejectedHost:
+      text = "设备不认可此配对记录。请在「我的 iPhone」选择这台手机当前有效的配对文件。"
+    case SessionIssue.locked:
+      text = "设备要求解锁。请解锁后重新只读检查。"
+    case SessionIssue.refused:
+      text = "设备已回复并拒绝建立会话。请保留现有配对记录。"
+    case SessionIssue.noReply:
+      text = "未收到完整配对回复。请重新检测本机端口。"
     case Stop.transport:
       text = "设备服务未响应或拒绝请求。请解锁手机，确认 Wi-Fi 与隧道已连接并允许本地网络访问。"
     case Stop.duplicate, Stop.oldProfile:

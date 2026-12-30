@@ -118,9 +118,13 @@ static int transfer(rd_link *s,uint8_t *p,size_t n,int send){
     while(n && now()<s->limit){
         ssize_t rc=s->tls?(send?SSL_write(s->tls,p,(int)n):SSL_read(s->tls,p,(int)n)):
                           (send?write(s->fd,p,n):read(s->fd,p,n));
-        if(rc<=0)return 0;
+        if(rc<=0){
+            if(!s->tls && rc==0)errno=ECONNRESET;
+            return 0;
+        }
         n-=rc;p+=rc;
     }
+    if(n)errno=ETIMEDOUT;
     return n==0;
 }
 static int exchange(rd_link *s,const uint8_t *req,size_t n,uint8_t *out,size_t cap,size_t max_req){
@@ -133,6 +137,7 @@ static int exchange(rd_link *s,const uint8_t *req,size_t n,uint8_t *out,size_t c
 }
 
 int rd_exchange(rd_link *s,const uint8_t *req,size_t n,uint8_t *out,size_t cap){
+    errno=0;
     return exchange(s,req,n,out,cap,65536);
 }
 // Fixed typed misagent request. Only this command may exceed the ordinary

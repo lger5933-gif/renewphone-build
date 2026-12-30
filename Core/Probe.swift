@@ -1,4 +1,13 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+enum SessionIssue: Error {
+  case timeout, disconnected, rejectedHost, locked, refused, noReply
+}
 
 #if SWIFT_PACKAGE
   import GuardC
@@ -63,8 +72,24 @@ private final class Link {
     let d = try PropertyListSerialization.data(fromPropertyList: r, format: .xml, options: 0)
     var buf = [UInt8](repeating: 0, count: cap)
     let n = rd_exchange(handle, Array(d), d.count, &buf, cap)
+    let opening = r["Request"] as? String == "StartSession"
+    if opening && n <= 0 {
+      switch errno {
+      case EAGAIN, ETIMEDOUT: throw SessionIssue.timeout
+      case ECONNRESET, EPIPE: throw SessionIssue.disconnected
+      default: throw SessionIssue.noReply
+      }
+    }
     try check(n > 0, .transport)
     let response = try plist(Data(buf.prefix(Int(n))))
+    if opening && response["Error"] != nil {
+      // Only expose fixed categories. Never display raw device replies.
+      switch response["Error"] as? String {
+      case "InvalidHostID", "InvalidPairRecord", "MissingPairRecord": throw SessionIssue.rejectedHost
+      case "PasswordProtected", "DeviceLocked": throw SessionIssue.locked
+      default: throw SessionIssue.refused
+      }
+    }
     try check(response["Error"] == nil, .transport)
     return response
   }

@@ -35,7 +35,7 @@ do{
     try Probe.addRenewal(pairing:pairing,cms:bytes,trust:trust,plan:plan,
         permit:InstallPermit(afterUserAuthentication:true))
     print("verified")
-}catch let stop as Stop {print(stop)}catch{print("unexpected")}
+}catch let issue as SessionIssue {print(issue)}catch let stop as Stop {print(stop)}catch{print("unexpected")}
 ''')
     sp.run(['swiftc','-import-objc-header',src/'include/Guard.h',*sorted((here/'Core').glob('*.swift')),'main.swift',
             'lab.o','looplab.o','-lssl','-lcrypto','-o','exercise'],check=True)
@@ -86,6 +86,10 @@ do{
         try:
             if ch=='A':
                 q=nextrow(s);assert q['Request']=='StartSession' and q['HostID']==pair['HostID']
+                if mode=='earlyClose':return
+                if mode in ('InvalidHostID','PasswordProtected','privateUnknown'):
+                    send(s,{'Error':mode})
+                    return
                 send(s,{'EnableSessionSSL':True,'SessionID':'lab'})
             channel = s if ch=='B' and mode=='lookup' else ctx.wrap_socket(s,server_side=True)
             with channel as sock:
@@ -132,7 +136,8 @@ do{
                         send(sock,dict(Status=0,Payload=blobs))
         except (EOFError,ConnectionResetError,BrokenPipeError,ssl.SSLEOFError):pass
         finally:s.close()
-    for mode,expected in [('normal','preview|verified'),('lookup','preview|verified'),('negative','transport'),('noProfileTLS','transport'),
+    for mode,expected in [('InvalidHostID','rejectedHost'),('PasswordProtected','locked'),
+                          ('privateUnknown','refused'),('earlyClose','disconnected'),('normal','preview|verified'),('lookup','preview|verified'),('negative','transport'),('noProfileTLS','transport'),
                           ('changed','preview|identity'),('empty','inventory'),('partial','readback'),
                           ('badcms','untrusted'),('disconnect','transport'),('lost','preview|mutationUnknown'),
                           ('missing','preview|mutationUnknown'),('removed','preview|mutationUnknown')]:
