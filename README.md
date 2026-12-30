@@ -11,7 +11,9 @@ Connect to Wi-Fi. In WireGuard enable the [standard local-only configuration](ht
 3. Use the existing authenticated SideInstaller developer portal to save a profile for the exact installed App ID on this phone. Decline any certificate changes. Return to RenewPhone, authorize the local check, select the new file, then reselect the pairing record for preview.
 4. Only after checking the dates and identity, authorize one profile addition with biometrics. The app rechecks device, identity, grants, certificate, device list, issue and expiry dates and full target profile inventory. An uncertain result locks further writes. No automatic retry. A successful readback does not establish which profile iOS uses. Confirm launch and data after the prior latest expiry.
 
-No certificate management, IPA signing, app installation, removal or app updates. The original pinned release download and local IPA verification remain checks only. Renewal on a physical phone is unverified.
+No certificate management, IPA signing, app installation, removal or app updates. On systems which omit EnableServiceSSL for installation_proxy, only the fixed local Lookup query is permitted on that service. Its results are metadata, never sufficient for a write. Lockdown and misagent always require paired TLS. The platform list must exactly match the prior compatible profile (iOS only or the observed Apple iOS/xrOS/visionOS set).
+
+The original pinned release download and local IPA verification remain checks only. Renewal on a physical phone is unverified.
 
 ## Verification and licensing
 

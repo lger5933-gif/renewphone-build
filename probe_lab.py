@@ -57,7 +57,7 @@ do{
     for i in range(15):
         t=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)-datetime.timedelta(hours=15-i)
         p=dict(TeamIdentifier=[team],ApplicationIdentifierPrefix=[team],Entitlements={**ent,'keychain-access-groups':[team+'.*']},
-            LocalProvision=True,Platform=['iOS'],CreationDate=t,ExpirationDate=t+datetime.timedelta(days=7),
+            LocalProvision=True,Platform=['iOS','xrOS','visionOS'],CreationDate=t,ExpirationDate=t+datetime.timedelta(days=7),
             UUID=str(uuid.uuid4()),ProvisionedDevices=[device],DeveloperCertificates=[file('dev.der')])
         pl.Path('body').write_bytes(plistlib.dumps(p))
         run('openssl','cms','-sign','-binary','-nodetach','-in','body','-signer','sign.crt','-inkey','sign.key','-outform','DER','-out','cms')
@@ -87,7 +87,8 @@ do{
             if ch=='A':
                 q=nextrow(s);assert q['Request']=='StartSession' and q['HostID']==pair['HostID']
                 send(s,{'EnableSessionSSL':True,'SessionID':'lab'})
-            with ctx.wrap_socket(s,server_side=True) as sock:
+            channel = s if ch=='B' and mode=='lookup' else ctx.wrap_socket(s,server_side=True)
+            with channel as sock:
                 copies=0;lookups=0
                 while True:
                     q=nextrow(sock)
@@ -97,7 +98,12 @@ do{
                             send(sock,dict(Value=v))
                         else:
                             assert q['Request']=='StartService' and 'EscrowBag' not in q
-                            send(sock,dict(EnableServiceSSL=True,Port={'com.apple.mobile.installation_proxy':1180,'com.apple.misagent':1280}[q['Service']]))
+                            port={'com.apple.mobile.installation_proxy':1180,'com.apple.misagent':1280}[q['Service']]
+                            row=dict(Port=port,EnableServiceSSL=True)
+                            if (mode=='lookup' and port==1180) or (mode=='noProfileTLS' and port==1280):
+                                del row['EnableServiceSSL']
+                            if mode=='negative' and port==1180:row['EnableServiceSSL']=False
+                            send(sock,row)
                     if ch=='B':
                         assert q['Command']=='Lookup' and q['ClientOptions']['ApplicationType']=='User'
                         if 'BundleIDs' not in q['ClientOptions']:row={'CFBundleIdentifier':bundle}
@@ -126,7 +132,8 @@ do{
                         send(sock,dict(Status=0,Payload=blobs))
         except (EOFError,ConnectionResetError,BrokenPipeError,ssl.SSLEOFError):pass
         finally:s.close()
-    for mode,expected in [('normal','preview|verified'),('changed','preview|identity'),('empty','inventory'),('partial','readback'),
+    for mode,expected in [('normal','preview|verified'),('lookup','preview|verified'),('negative','transport'),('noProfileTLS','transport'),
+                          ('changed','preview|identity'),('empty','inventory'),('partial','readback'),
                           ('badcms','untrusted'),('disconnect','transport'),('lost','preview|mutationUnknown'),
                           ('missing','preview|mutationUnknown'),('removed','preview|mutationUnknown')]:
         writes=[]
@@ -140,7 +147,7 @@ do{
             message=p.communicate(timeout=20)[0].decode().strip().replace('\n','|')
             for task in tasks:task.result()
             assert p.returncode==0 and message==expected,(mode,message,expected,p.returncode)
-            assert len(writes)==int(mode in ('normal','lost','missing','removed'))
+            assert len(writes)==int(mode in ('normal','lookup','lost','missing','removed'))
             print('Probe renewal',mode,message,len(writes),'write(s)')
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:

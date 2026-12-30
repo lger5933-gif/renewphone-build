@@ -24,11 +24,13 @@ struct Pair {
 }
 private final class Link {
   let handle: OpaquePointer
+  private(set) var lookupOnly = false
   init(_ port: UInt16) throws {
     guard let h = rd_open(port) else { throw Stop.transport }
     handle = h
   }
   deinit { rd_close(handle) }
+  func restrictToLookup() { lookupOnly = true }
   func secure(_ p: Pair) throws {
     try check(
       rd_tls(
@@ -45,6 +47,12 @@ private final class Link {
     try check(response["Error"] == nil && response["Status"] as? Int == 0, .transport)
   }
   func ask(_ r: Row, cap: Int = 1_048_576) throws -> Row {
+    if lookupOnly {
+      guard r["Command"] as? String == "Lookup", r.count == 2,
+            let options = r["ClientOptions"] as? Row, options["ApplicationType"] as? String == "User",
+            Set(options.keys).isSubset(of: ["ApplicationType", "BundleIDs", "ReturnAttributes"])
+      else { throw Stop.permission }
+    }
     let d = try PropertyListSerialization.data(fromPropertyList: r, format: .xml, options: 0)
     var buf = [UInt8](repeating: 0, count: cap)
     let n = rd_exchange(handle, Array(d), d.count, &buf, cap)
@@ -140,11 +148,16 @@ enum Probe {
     }
     func service(_ type: String) throws -> Link {
       let r = try lockdown.ask(["Label": "RenewPhone", "Request": "StartService", "Service": type])
-      guard strictTrue(r["EnableServiceSSL"]), let port = r["Port"] as? Int,
+      // Only the installed-app metadata service may omit EnableServiceSSL.
+      // The port itself must come from the pinned lockdown session. An
+      // explicit negative or malformed flag is never a TLS retry signal.
+      let localLookup = type == "com.apple.mobile.installation_proxy" && r["EnableServiceSSL"] == nil
+      guard localLookup || strictTrue(r["EnableServiceSSL"]), let port = r["Port"] as? Int,
         (1024...65535).contains(port), port != 62078
       else { throw Stop.transport }
       let link = try Link(UInt16(port))
-      try link.secure(pair)
+      if localLookup { link.restrictToLookup() }
+      else { try link.secure(pair) }
       return link
     }
     try check(
@@ -153,6 +166,11 @@ enum Probe {
     stage(.apps)
     let apps = try service("com.apple.mobile.installation_proxy")
     func lookup(_ options: Row) throws -> Row {
+      if apps.lookupOnly && options["BundleIDs"] != nil {
+        guard let ids = options["BundleIDs"] as? [String], ids.count == 1,
+          ids[0].range(of: #"\Acom\.lgerkino\.app\.[A-Z0-9]{10}\z"#, options: .regularExpression) != nil
+        else { throw Stop.identity }
+      }
       guard
         let list = try apps.ask(["Command": "Lookup", "ClientOptions": options])["LookupResult"]
           as? Row

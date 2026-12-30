@@ -36,6 +36,20 @@ final class PhoneTests: XCTestCase {
   func p(_ row: Row) throws -> Profile { try Profile(row, who, digest: "lab", now: now) }
   func history(_ n: Int = 14) throws -> [Profile] { try (0..<n).map { try p(record($0)) } }
   func inv() throws -> Inventory { try Inventory(who, history()) }
+  func testPlatformContinuity() throws {
+    func make(_ n: Int, _ platforms: [String]) throws -> Profile {
+      var r = row147(n)
+      r["Platform"] = platforms
+      return try profile147(n, row: r)
+    }
+    let list = ["iOS", "xrOS", "visionOS"]
+    let before = try Inventory(who147, [make(1, list)])
+    XCTAssertNoThrow(try RenewalPlan(before: before, candidate: make(2, list), now: now))
+    XCTAssertThrowsError(try RenewalPlan(before: before, candidate: make(2, ["iOS"]), now: now))
+    for invalid in [["tvOS"], ["iOS", "macOS"], ["iOS", "iOS"], ["xrOS", "visionOS"]] {
+      XCTAssertThrowsError(try make(2, invalid))
+    }
+  }
   func testLocalTunnelAddresses() {
     for address in ["10.7.0.10", "10.7.0.0", "10.7.0.2", "10.7.1.1"] {
       XCTAssertEqual(rd_supported_local(inet_addr(address)), 1)

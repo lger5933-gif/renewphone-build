@@ -93,6 +93,7 @@ struct Identity: Equatable {
   }
 }
 struct Profile: Equatable {
+  let platforms: [String]
   let scope: Identity
   let id: UUID, issued: Date, end: Date, cert: Data, grants: Grant, digest: String, devices: [String]
   init(_ row: Row, _ who: Identity, digest: String, now: Date) throws {
@@ -102,7 +103,9 @@ struct Profile: Equatable {
       row["ProvisionsAllDevices"] == nil,
       row["TeamIdentifier"] as? [String] == [who.team],
       row["ApplicationIdentifierPrefix"] as? [String] == [who.team],
-      row["Platform"] as? [String] == ["iOS"], let devices = row["ProvisionedDevices"] as? [String],
+      let platforms = row["Platform"] as? [String],
+      platforms == ["iOS"] || platforms == ["iOS", "xrOS", "visionOS"],
+      let devices = row["ProvisionedDevices"] as? [String],
       let certs = row["DeveloperCertificates"] as? [Data], certs.count == 1, !certs[0].isEmpty,
       let uuid = UUID(uuidString: row["UUID"] as? String ?? ""),
       let start = row["CreationDate"] as? Date,
@@ -112,6 +115,7 @@ struct Profile: Equatable {
     let normalized = try devices.map(udid)
     try check((1...128).contains(normalized.count) && Set(normalized).count == normalized.count
       && normalized.filter { $0 == who.device }.count == 1, .inventory)
+    self.platforms = platforms
     self.devices = normalized.sorted()
     scope = who
     id = uuid
@@ -220,7 +224,7 @@ struct RenewalPlan: Equatable {
     let active = i.records.filter { $0.coversInstalled && $0.end > now }
     try check(!active.isEmpty, .noActive)
     // Require continuity with every currently compatible active profile.
-    try check(active.allSatisfy { $0.grants == p.grants && $0.devices == p.devices }, .incompatible)
+    try check(active.allSatisfy { $0.grants == p.grants && $0.devices == p.devices && $0.platforms == p.platforms }, .incompatible)
     try check(p.issued <= now && p.end.timeIntervalSince(now) > 3600, .expired)
     try check(i.records.count < 128, .inventory)
     try check(i.records.allSatisfy { $0.id != p.id && $0.digest != p.digest }, .duplicate)

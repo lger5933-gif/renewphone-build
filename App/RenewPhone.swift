@@ -155,7 +155,7 @@ private struct Panel: View {
         Button("关闭回环并清除暂存", role: .destructive) { clear() }
       }
       .disabled(busy)
-      .navigationTitle("RenewPhone 2.9.2")
+      .navigationTitle("RenewPhone 2.9.2 · 293")
       .navigationBarTitleDisplayMode(.inline)
       .confirmationDialog("确认仅向本机添加已预览的描述文件？", isPresented: $confirming, titleVisibility: .visible) {
         Button("确认添加并进行生物识别") { add() }
@@ -218,6 +218,7 @@ private struct Panel: View {
       if routeChecked {
         Label("上次检测端口可达，配对需另行核验", systemImage: "checkmark.circle").font(.footnote)
       }
+      Text("配对和描述文件服务必须通过 TLS 验证。系统未为应用查询提供 TLS 时，仅在本机隧道读取应用信息。").font(.footnote)
       Toggle("授权用本人配对文件查询这台 iPhone", isOn: $vpn)
         .onChange(of: vpn) { _, enabled in
           if !enabled { prepared = nil; snapshot = nil; confirming = false }
@@ -229,7 +230,7 @@ private struct Panel: View {
 
   private func inventorySection(_ i: Inventory) -> some View {
     Section("只读检查结果") {
-      Label("配对 TLS 和两次设备读取通过", systemImage: "checkmark.shield").foregroundStyle(.green)
+      Label("配对及描述文件 TLS 验证通过", systemImage: "checkmark.shield").foregroundStyle(.green)
       LabeledContent("安装版本", value: "2.7." + i.who.build)
       Text(i.who.bundle).font(.caption.monospaced()).textSelection(.enabled)
       LabeledContent("描述文件", value: String(i.records.count))
