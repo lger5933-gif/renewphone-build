@@ -4,11 +4,11 @@ import Foundation
   import GuardC
 #endif
 
-private struct Pair {
+struct Pair {
   let host: String, buid: String, deviceCert: [UInt8], hostCert: [UInt8], key: [UInt8]
   init(_ bytes: Data) throws {
     try check((1...262144).contains(bytes.count), .pairing)
-    let d = try plist(bytes)
+    guard let d = try? plist(bytes) else { throw Stop.pairing }
     guard let h = d["HostID"] as? String, UUID(uuidString: h) != nil,
       let b = d["SystemBUID"] as? String, UUID(uuidString: b) != nil,
       let a = d["DeviceCertificate"] as? Data, let c = d["HostCertificate"] as? Data,
@@ -54,13 +54,31 @@ private final class Link {
     return response
   }
 }
+enum ProbeStage: String {
+  case file = "解析本机配对文件"
+  case route = "连接本机设备服务"
+  case session = "建立配对会话"
+  case tls = "核对配对 TLS 证书"
+  case device = "核对设备与系统"
+  case apps = "连接应用查询服务"
+  case identity = "核对 Lgerkino 身份与权限"
+  case profiles = "连接描述文件服务"
+  case inventory = "两次读取并验证 Apple 描述文件"
+  case verified = "设备和清单已核验"
+}
 struct Live {
   let inventory: Inventory
   fileprivate init(_ i: Inventory) { inventory = i }
 }
 enum Probe {
-  static func read(pairing: Data, trust: AppleTrust) throws -> Live {
-    try connection(pairing: pairing, trust: trust) { first, _, _ in Live(first) }
+  // No pairing IDs, credentials or commands are sent for this check.
+  static func testRoute() throws {
+    try check(rd_interface() != 0, .noInterface)
+    let link = try Link(62078)
+    withExtendedLifetime(link) {}
+  }
+  static func read(pairing: Data, trust: AppleTrust, stage: (ProbeStage) -> Void = { _ in }) throws -> Live {
+    try connection(pairing: pairing, trust: trust, stage: stage) { first, _, _ in Live(first) }
   }
   static func prepareRenewal(pairing: Data, cms: Data, trust: AppleTrust) throws -> RenewalPlan {
     try connection(pairing: pairing, trust: trust) { first, _, _ in
@@ -73,7 +91,7 @@ enum Probe {
     try connection(pairing: pairing, trust: trust) { first, _, _ in
       let p = try Profile(trust.verified(cms), first.who, digest: hash(cms), now: Date())
       try trust.developer(p.cert, first.who.team)
-      try check(first.who.build == "147" && p.grants == first.who.grants
+      try check(first.who.build == "147" && p.coversInstalled
         && first.records.allSatisfy { $0.cert == p.cert }, .permission)
       return first.records.contains(p)
     }
@@ -97,16 +115,22 @@ enum Probe {
     return try RenewalPlan(before: first, candidate: candidate, now: now)
   }
   private static func connection<T>(pairing: Data, trust: AppleTrust,
+    stage: (ProbeStage) -> Void = { _ in },
     operation: (Inventory, Link, () throws -> Inventory) throws -> T) throws -> T {
+    stage(.file)
     let pair = try Pair(pairing)
+    stage(.route)
     let lockdown = try Link(62078)
+    stage(.session)
     let response = try lockdown.ask(
       [
         "Label": "RenewPhone", "Request": "StartSession", "HostID": pair.host,
         "SystemBUID": pair.buid,
       ], cap: 65536)
     try check(strictTrue(response["EnableSessionSSL"]) && response["SessionID"] is String, .pairing)
+    stage(.tls)
     try lockdown.secure(pair)
+    stage(.device)
     func value(_ key: String) throws -> String {
       guard
         let s = try lockdown.ask(["Label": "RenewPhone", "Request": "GetValue", "Key": key])[
@@ -126,6 +150,7 @@ enum Probe {
     try check(
       try value("ProductType") == "iPhone17,1" && value("ProductVersion") == "27.3", .identity)
     let device = try value("UniqueDeviceID")
+    stage(.apps)
     let apps = try service("com.apple.mobile.installation_proxy")
     func lookup(_ options: Row) throws -> Row {
       guard
@@ -149,7 +174,9 @@ enum Probe {
       else { throw Stop.identity }
       return try Identity(row, device: device)
     }
+    stage(.identity)
     let before = try installed()
+    stage(.profiles)
     let serviceProfiles = try service("com.apple.misagent")
     func inventory() throws -> Inventory {
       let result = try serviceProfiles.ask(
@@ -165,7 +192,9 @@ enum Probe {
         device == value("UniqueDeviceID"), .readback)
       return result
     }
+    stage(.inventory)
     let first = try reRead()
+    stage(.verified)
     return try operation(first, serviceProfiles, reRead)
   }
 }

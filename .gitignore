@@ -8,4 +8,16 @@ DerivedData/
 *.pem
 *.key
 *.plist.user
+*.plist
+*.mobiledevicepairing
+*.conf
+*.cer
+*.pfx
+*.der
+*.crt
+*.csr
+*.zip
+*.log
+*.txt
+xcuserdata/
 .DS_Store

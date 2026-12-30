@@ -4,6 +4,15 @@ on:
 permissions:
   contents: read
 jobs:
+  device-lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: swift --version && python3 -B probe_lab.py
+      - run: swift test -j 3
   compile:
     runs-on: macos-26-intel
     timeout-minutes: 15
@@ -25,6 +34,8 @@ jobs:
           ssl="$(brew --prefix openssl@3)"
           test -f "$ssl/include/openssl/ssl.h"
           swift test -Xcc -DRENEWPHONE_HOST_OPENSSL=1 -Xcc "-I$ssl/include" -Xlinker "-L$ssl/lib"
+      - name: Test public loopback responder on localhost
+        run: bash Smoke/loopback.sh
       - name: Fetch and verify public dependencies
         run: bash prepare.sh
       - name: Build unsigned application
@@ -38,12 +49,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/renew-package/Payload"
           cp -R "$app" "$RUNNER_TEMP/renew-package/Payload/"
           cd "$RUNNER_TEMP/renew-package"
-          zip -qry "$RUNNER_TEMP/RenewPhone-2.9-UNSIGNED.ipa" Payload
-          shasum -a 256 "$RUNNER_TEMP/RenewPhone-2.9-UNSIGNED.ipa"
+          zip -qry "$RUNNER_TEMP/RenewPhone-2.9.2-UNSIGNED.ipa" Payload
+          shasum -a 256 "$RUNNER_TEMP/RenewPhone-2.9.2-UNSIGNED.ipa"
       - name: Upload unsigned test artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: RenewPhone-2.9-UNSIGNED-development-only
-          path: ${{ runner.temp }}/RenewPhone-2.9-UNSIGNED.ipa
+          name: RenewPhone-2.9.2-UNSIGNED-development-only
+          path: ${{ runner.temp }}/RenewPhone-2.9.2-UNSIGNED.ipa
           retention-days: 3
           if-no-files-found: error

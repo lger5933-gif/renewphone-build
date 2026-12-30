@@ -6,8 +6,8 @@ import Foundation
 #endif
 
 enum Stop: Error {
-  case transport, pairing, untrusted, identity, permission, inventory, expired, readback, source,
-    consent, paused, mutationUnknown
+  case noInterface, transport, pairing, untrusted, identity, permission, inventory, expired, readback, source,
+    consent, paused, mutationUnknown, oldProfile, incompatible, noActive, duplicate
 }
 typealias Row = [String: Any]
 let baseID = "com.lgerkino.app"
@@ -122,6 +122,22 @@ struct Profile: Equatable {
     self.digest = digest
   }
 }
+extension Profile {
+  // A development profile can allow TEAM.* while the executable claims a
+  // concrete keychain group. All other claims, including App Groups, must
+  // match exactly. Never expand a wildcard in a signed executable claim.
+  var coversInstalled: Bool {
+    if grants == scope.grants { return true }
+    let key = "keychain-access-groups"
+    guard case .dict(var allowed) = grants, case .dict(var actual) = scope.grants,
+          allowed.removeValue(forKey: key) == .list([.text(Data((scope.team + ".*").utf8))]),
+          case .list(let values)? = actual.removeValue(forKey: key), values.count == 1,
+          case .text(let bytes) = values[0], let value = String(data: bytes, encoding: .utf8),
+          value.hasPrefix(scope.team + "."), value.utf8.count > 11, !value.contains("*")
+    else { return false }
+    return allowed == actual
+  }
+}
 struct Inventory: Equatable {
   let who: Identity, records: [Profile]
   init(_ who: Identity, _ profiles: [Profile]) throws {
@@ -200,15 +216,15 @@ struct RenewalPlan: Equatable {
   var previousLatest: Date { before.records.map(\.end).max()! }
   init(before i: Inventory, candidate p: Profile, now: Date) throws {
     try check(i.who.build == "147" && p.scope == i.who, .identity)
-    try check(i.records.allSatisfy { $0.cert == p.cert } && p.grants == i.who.grants, .permission)
-    // An exact active prior grant must exist. Historical mismatched-grant
-    // records are retained but cannot authorize a candidate.
-    let exact = i.records.filter { $0.grants == i.who.grants && $0.end > now }
-    try check(!exact.isEmpty && exact.allSatisfy { $0.devices == p.devices }, .permission)
+    try check(i.records.allSatisfy { $0.cert == p.cert } && p.coversInstalled, .incompatible)
+    let active = i.records.filter { $0.coversInstalled && $0.end > now }
+    try check(!active.isEmpty, .noActive)
+    // Require continuity with every currently compatible active profile.
+    try check(active.allSatisfy { $0.grants == p.grants && $0.devices == p.devices }, .incompatible)
     try check(p.issued <= now && p.end.timeIntervalSince(now) > 3600, .expired)
-    try check(i.records.count < 128 && i.records.allSatisfy {
-      $0.id != p.id && $0.digest != p.digest && $0.issued < p.issued && $0.end < p.end
-    }, .inventory)
+    try check(i.records.count < 128, .inventory)
+    try check(i.records.allSatisfy { $0.id != p.id && $0.digest != p.digest }, .duplicate)
+    try check(i.records.allSatisfy { $0.issued < p.issued && $0.end < p.end }, .oldProfile)
     before = i
     candidate = p
   }

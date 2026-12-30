@@ -1,4 +1,4 @@
-"""Disposable Linux-only full Probe.read test. Only inherited socketpairs."""
+"""Synthetic 147 profile renewal over inherited socketpairs. No live devices."""
 from lab import *
 import plistlib,datetime,uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +9,11 @@ def main():
 #include "Loop.c"
 #undef rd_open
 rd_link *rd_open(uint16_t port){
-    const char *name=port==62078?"LAB_A":port==1180?"LAB_B":port==1280?"LAB_C":NULL;
+    static int rounds[3]={0};
+    int i=port==62078?0:port==1180?1:port==1280?2:-1;
+    if(i<0 || rounds[i]>=2)return NULL;
+    const char *names[]={"LAB_A","LAB_B","LAB_C","LAB_D","LAB_E","LAB_F"};
+    const char *name=names[i+3*rounds[i]++];
     if(!name || !getenv(name))return NULL;
     rd_link *s=calloc(1,sizeof(*s));s->fd=atoi(getenv(name));s->limit=now()+20;return s;
 }''')
@@ -18,12 +22,19 @@ rd_link *rd_open(uint16_t port){
     for code in ('lab.c','looplab.c'):
         run('cc','-I'+str(src),'-I'+str(src/'include'),'-c',code)
     pl.Path("main.swift").write_text('''import Foundation
+import Glibc
 let here=URL(fileURLWithPath:FileManager.default.currentDirectoryPath)
 do{
-    let live=try Probe.read(pairing:Data(contentsOf:here.appendingPathComponent("lab.plist")),trust:AppleTrust(dir:here))
-    let inv=live.inventory
-    precondition(inv.records.count==14 && inv.consistent && inv.installedExpiry==nil)
-    print("inventory-only")
+    let pairing=try Data(contentsOf:here.appendingPathComponent("lab.plist"))
+    let trust=try AppleTrust(dir:here)
+    let bytes=try Data(contentsOf:here.appendingPathComponent("candidate"))
+    let plan=try Probe.prepareRenewal(pairing:pairing,cms:bytes,trust:trust)
+    precondition(plan.before.records.count==14 && plan.before.consistent && plan.before.installedExpiry==nil)
+    print("preview")
+    fflush(stdout)
+    try Probe.addRenewal(pairing:pairing,cms:bytes,trust:trust,plan:plan,
+        permit:InstallPermit(afterUserAuthentication:true))
+    print("verified")
 }catch let stop as Stop {print(stop)}catch{print("unexpected")}
 ''')
     sp.run(['swiftc','-import-objc-header',src/'include/Guard.h',*sorted((here/'Core').glob('*.swift')),'main.swift',
@@ -39,17 +50,20 @@ do{
     pl.Path("lab.plist").write_bytes(plistlib.dumps(pair))
     team='ABCDE12345';bundle='com.lgerkino.app.'+team;device='12345678-1234567890abcdef'
     ent={'com.apple.developer.team-identifier':team,'application-identifier':team+'.'+bundle,'get-task-allow':True}
-    app=dict(CFBundleIdentifier=bundle,CFBundleVersion='143',CFBundleShortVersionString='2.7.143',
+    ent.update({'com.apple.security.application-groups':['group.test'],'keychain-access-groups':[team+'.'+bundle]})
+    app=dict(CFBundleIdentifier=bundle,CFBundleVersion='147',CFBundleShortVersionString='2.7.147',
              ProfileValidated=True,TeamIdentifier=team,Entitlements=ent)
     records=[]
-    for i in range(14):
-        t=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)-datetime.timedelta(hours=i+1)
+    for i in range(15):
+        t=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)-datetime.timedelta(hours=15-i)
         p=dict(TeamIdentifier=[team],ApplicationIdentifierPrefix=[team],Entitlements={**ent,'keychain-access-groups':[team+'.*']},
             LocalProvision=True,Platform=['iOS'],CreationDate=t,ExpirationDate=t+datetime.timedelta(days=7),
             UUID=str(uuid.uuid4()),ProvisionedDevices=[device],DeveloperCertificates=[file('dev.der')])
         pl.Path('body').write_bytes(plistlib.dumps(p))
         run('openssl','cms','-sign','-binary','-nodetach','-in','body','-signer','sign.crt','-inkey','sign.key','-outform','DER','-out','cms')
         records.append(file('cms'))
+    candidate=records.pop()
+    pl.Path("candidate").write_bytes(candidate)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain('phone.crt','phone.key');ctx.load_verify_locations('host.crt');ctx.verify_mode=ssl.CERT_REQUIRED
     def recv(s,n):
@@ -66,7 +80,9 @@ do{
         d=plistlib.dumps(o)
         s.sendall(struct.pack('>I',len(d))+d)
     def serve(ch,s):
-        s.settimeout(8)
+        post=ch in "DEF"
+        ch="ABCDEF"["ABCDEF".index(ch)%3]
+        s.settimeout(12)
         try:
             if ch=='A':
                 q=nextrow(s);assert q['Request']=='StartSession' and q['HostID']==pair['HostID']
@@ -87,32 +103,45 @@ do{
                         if 'BundleIDs' not in q['ClientOptions']:row={'CFBundleIdentifier':bundle}
                         else:
                             lookups+=1;row=app.copy()
-                            if lookups==2 and mode=='changed':row['CFBundleVersion']='147'
+                            if post and lookups==2 and mode=='changed':row['CFBundleVersion']='999'
                         send(sock,dict(LookupResult={bundle:row}))
                     if ch=='C':
+                        if q.get('MessageType')=='Install':
+                            assert post and copies==4 and not writes
+                            assert q==dict(MessageType='Install',ProfileType='Provisioning',Profile=candidate)
+                            writes.append(1)
+                            if mode=='lost':return
+                            send(sock,dict(Status=0))
+                            continue
                         copies+=1
                         assert q==dict(MessageType='CopyAll',ProfileType='Provisioning')
                         if mode=='disconnect':return
                         blobs=records
+                        if post and writes:
+                            if mode!='missing':blobs=records+[candidate]
+                            if mode=='removed':blobs=blobs[1:]
                         if mode=='empty':blobs=[]
                         if mode=='partial' and copies==2:blobs=records[:-1]
                         if mode=='badcms':blobs=[records[0][:-1]+bytes([records[0][-1]^1])]
                         send(sock,dict(Status=0,Payload=blobs))
-        except (EOFError,ConnectionResetError,BrokenPipeError):pass
+        except (EOFError,ConnectionResetError,BrokenPipeError,ssl.SSLEOFError):pass
         finally:s.close()
-    for mode,expected in [('normal','inventory-only'),('changed','identity'),('empty','inventory'),('partial','readback'),
-                          ('badcms','untrusted'),('disconnect','transport')]:
-        pairs=[socket.socketpair() for _ in range(3)]
+    for mode,expected in [('normal','preview|verified'),('changed','preview|identity'),('empty','inventory'),('partial','readback'),
+                          ('badcms','untrusted'),('disconnect','transport'),('lost','preview|mutationUnknown'),
+                          ('missing','preview|mutationUnknown'),('removed','preview|mutationUnknown')]:
+        writes=[]
+        pairs=[socket.socketpair() for _ in range(6)]
         fds=[a.fileno() for a,b in pairs]
-        with ThreadPoolExecutor(3) as pool:
-            tasks=[pool.submit(serve,ch,b) for ch,(a,b) in zip('ABC',pairs)]
-            p=sp.Popen(['./exercise'],env={**os.environ,**{'LAB_'+ch:str(fd) for ch,fd in zip('ABC',fds)}},
+        with ThreadPoolExecutor(6) as pool:
+            tasks=[pool.submit(serve,ch,b) for ch,(a,b) in zip('ABCDEF',pairs)]
+            p=sp.Popen(['./exercise'],env={**os.environ,**{'LAB_'+ch:str(fd) for ch,fd in zip('ABCDEF',fds)}},
                        pass_fds=fds,stdout=sp.PIPE,restore_signals=False)  # Linux equivalent of Darwin SO_NOSIGPIPE
             for a,b in pairs:a.close()
-            message=p.communicate(timeout=15)[0].decode().strip()
+            message=p.communicate(timeout=20)[0].decode().strip().replace('\n','|')
             for task in tasks:task.result()
             assert p.returncode==0 and message==expected,(mode,message,expected,p.returncode)
-            print('Probe.read',mode,message)
+            assert len(writes)==int(mode in ('normal','lost','missing','removed'))
+            print('Probe renewal',mode,message,len(writes),'write(s)')
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp);main()

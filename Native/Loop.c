@@ -21,20 +21,33 @@ void rd_close(rd_link *s){
 static time_t now(void){
     struct timespec t={0};clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec;
 }
-rd_link *rd_open(uint16_t port){
+// Address of the official WireGuard loopback configuration plus legacy tunnels.
+int rd_supported_local(uint32_t addr) {
+    return addr == inet_addr("10.7.0.10") || addr == inet_addr("10.7.0.0") ||
+           addr == inet_addr("10.7.1.1") || addr == inet_addr("10.7.0.2");
+}
+unsigned rd_interface(void) {
 #if defined(__APPLE__) && defined(IP_BOUND_IF)
-    if(!port)return NULL;
-    struct ifaddrs *list=NULL;unsigned index=0,found=0;
-    if(getifaddrs(&list))return NULL;
+    struct ifaddrs *list=NULL;
+    unsigned index=0,found=0;
+    if(getifaddrs(&list))return 0;
     for(struct ifaddrs *a=list;a;a=a->ifa_next){
         if(!a->ifa_addr||a->ifa_addr->sa_family!=AF_INET||!(a->ifa_flags&IFF_UP)||
           !(a->ifa_flags&IFF_POINTOPOINT)||strncmp(a->ifa_name,"utun",4))continue;
-        uint32_t addr=((struct sockaddr_in*)a->ifa_addr)->sin_addr.s_addr;
-        if(addr!=inet_addr("10.7.0.0")&&addr!=inet_addr("10.7.1.1")&&addr!=inet_addr("10.7.0.2"))continue;
+        if(!rd_supported_local(((struct sockaddr_in*)a->ifa_addr)->sin_addr.s_addr))continue;
         found++;index=if_nametoindex(a->ifa_name);
     }
     freeifaddrs(list);
-    if(!index||found!=1)return NULL;
+    return found==1 ? index : 0;
+#else
+    return 0;
+#endif
+}
+rd_link *rd_open(uint16_t port){
+#if defined(__APPLE__) && defined(IP_BOUND_IF)
+    if(!port)return NULL;
+    unsigned index=rd_interface();
+    if(!index)return NULL;
     rd_link *s=calloc(1,sizeof(*s));if(!s)return NULL;
     s->fd=socket(AF_INET,SOCK_STREAM,0);s->limit=now()+45;
     int yes=1,err=0; socklen_t len=sizeof(err);

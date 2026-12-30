@@ -1,4 +1,10 @@
 import XCTest
+import GuardC
+#if canImport(Glibc)
+import Glibc
+#else
+import Darwin
+#endif
 
 @testable import PhoneCore
 
@@ -30,6 +36,53 @@ final class PhoneTests: XCTestCase {
   func p(_ row: Row) throws -> Profile { try Profile(row, who, digest: "lab", now: now) }
   func history(_ n: Int = 14) throws -> [Profile] { try (0..<n).map { try p(record($0)) } }
   func inv() throws -> Inventory { try Inventory(who, history()) }
+  func testLocalTunnelAddresses() {
+    for address in ["10.7.0.10", "10.7.0.0", "10.7.0.2", "10.7.1.1"] {
+      XCTAssertEqual(rd_supported_local(inet_addr(address)), 1)
+    }
+    for address in ["127.0.0.1", "10.7.0.1", "10.7.0.11", "192.168.1.1"] {
+      XCTAssertEqual(rd_supported_local(inet_addr(address)), 0)
+    }
+  }
+  func testProbeStagesRejectMissingPairBeforeDial() throws {
+    XCTAssertThrowsError(try Pair(Data()))
+    let remoteOnly = try PropertyListSerialization.data(fromPropertyList: ["identifier":"lab"], format: .binary, options: 0)
+    XCTAssertThrowsError(try Pair(remoteOnly))
+    var row: Row = ["HostID": UUID().uuidString, "SystemBUID": UUID().uuidString,
+      "DeviceCertificate":Data([1]), "HostCertificate":Data([2]), "HostPrivateKey":Data([3]),
+      "identifier":"lab"]
+    for format in [PropertyListSerialization.PropertyListFormat.xml, .binary] {
+      let file = try PropertyListSerialization.data(fromPropertyList: row, format: format, options: 0)
+      XCTAssertEqual(try Pair(file).host, row["HostID"] as? String)
+    }
+    row.removeValue(forKey: "DeviceCertificate")
+    XCTAssertThrowsError(try Pair(PropertyListSerialization.data(fromPropertyList: row, format: .binary, options: 0)))
+  }
+  func testKeychainWildcardRequiresSamePriorScope() throws {
+    func identity(_ group: String) throws -> Identity {
+      var row = app147, ent = claims147
+      ent["keychain-access-groups"] = [group]
+      row["Entitlements"] = ent
+      return try Identity(row, device: d)
+    }
+    let local = try identity(t + ".app")
+    let old = try Profile(row147(1), local, digest: "one", now: now)
+    let next = try Profile(row147(2), local, digest: "two", now: now)
+    XCTAssertTrue(next.coversInstalled)
+    let live = try Inventory(local, [old])
+    XCTAssertNoThrow(try RenewalPlan(before: live, candidate: next, now: now))
+    for group in ["ZZZZZ00000.app", t + ".", t + ".app*"] {
+      XCTAssertFalse(try Profile(row147(2), identity(group), digest: "two", now: now).coversInstalled)
+    }
+    var row = row147(2), ent = claims147
+    ent["keychain-access-groups"] = [t + ".app"]
+    row["Entitlements"] = ent
+    let changed = try Profile(row, local, digest: "three", now: now)
+    XCTAssertThrowsError(try RenewalPlan(before: live, candidate: changed, now: now))
+    ent["com.apple.security.application-groups"] = ["group.*"]
+    row["Entitlements"] = ent
+    XCTAssertFalse(try Profile(row, local, digest: "four", now: now).coversInstalled)
+  }
   func testInventory() throws {
     let inventory = try inv()
     XCTAssertEqual(inventory.records.count, 14)
